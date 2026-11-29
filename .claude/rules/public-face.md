@@ -1,9 +1,7 @@
 ---
 paths:
   - "README.md"
-  - "REFERENCE.md"
   - "CHANGELOG.md"
-  - "CONTRIBUTING.md"
   - "docs/**"
 ---
 

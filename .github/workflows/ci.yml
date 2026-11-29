@@ -1,8 +1,10 @@
-# The battery on GitHub's Linux runners; macOS judges the coverage floor. Started by hand until
-# the repositories are public.
+# The battery on GitHub's Linux runners, on every push to main and on demand; macOS judges the
+# coverage floor.
 name: CI
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
