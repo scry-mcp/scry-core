@@ -2,6 +2,14 @@
 
 What a server author notices. A client's view of each server is in that server's own changelog.
 
+## 0.127.1
+
+- `knowledge.Base.open` answers from the thread a server runs a tool body on: the connection it
+  reads the built file through is no longer tied to the thread that opened the base.
+- `knowledge_tool.NOTE_CLAUSE`, the sentence a server's `instructions` carry about a note, says a
+  note names what it touches instead of saying it comes from the base, which a note taken from a
+  machine's own map does not; a server that pins this release regenerates its instructions.
+
 ## 0.127.0
 
 - `knowledge.Base.open` serves a base written as one SQLite file, read-only and narrowed to the
