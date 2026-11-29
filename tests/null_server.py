@@ -242,6 +242,17 @@ def a_row(n: int, on: str, text: str, *, of: str = "doc",
                        for ref, lines in quotes]}
 
 
+def a_named(key: str, name: str, **fields: Any) -> dict[str, Any]:
+    """One entry of a rows fixture, with the rows its kind owes; `placed` adds the emulator's
+    row that reaches it, which a port or a memory area needs."""
+    placed = fields.pop("placed", False)
+    rows = [a_row(1, "is", f"The {name}.")]
+    if placed:
+        rows.append({**a_row(2, "place", "The emulator reaches it here.", of="dosbox-x"),
+                     "vs": "place"})
+    return {"key": key, "name": name, "regions": [], "closed": [], **fields, "rows": rows}
+
+
 def write_rows(folder: Path, dictionary: str, kind: str, scope: str,
                entries: list[dict[str, Any]], *, title: str = "A synthetic dictionary",
                source: str = "official", **header: Any) -> Path:

@@ -2,6 +2,16 @@
 
 What a server author notices. A client's view of each server is in that server's own changelog.
 
+## Unreleased
+
+- `knowledge.Base.open` serves a base written as one SQLite file, read-only and narrowed to the
+  packages a server declares, with the same lookups the JSON loader answers; `unfiltered()` reads
+  the same file without the seal's filter. `scry_core.knowledge.build` writes that file from the
+  knowledge trees, and its `--check` compares a file with the manifest that describes it.
+- `knowledge_tool.coverage_line` writes the sentence a server's `instructions` carry about its
+  base: how many entries it serves, of which kinds, and what a note is.
+- `notes` shows a memory address as its dictionary keys it (`0040:0049`), not its linear form.
+
 ## 0.126.0
 
 - A long value an example cuts is its head and an ellipsis: the count it used to carry beside

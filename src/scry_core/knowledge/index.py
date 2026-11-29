@@ -118,7 +118,16 @@ class Index(Generic[E]):
     FIELDS: tuple[str, ...] = ()
     EXTRA: tuple[str, ...] = ()
 
-    def __init__(self, fts5: bool | None, pins: Mapping[str, str] | None) -> None:
+    def __init__(self, fts5: bool | None, pins: Mapping[str, str] | None,
+                 path: Path | None = None) -> None:
+        self._db = sqlite3.connect(path or ":memory:", check_same_thread=False)
+        self._db.executescript(_SCHEMA.format(extra="".join(f", {c}" for c in self.EXTRA)))
+        self._initialize(self._db, pins, "entry_text",
+                         fts5 is not False and self._create_fts())
+
+    def _initialize(self, db: sqlite3.Connection, pins: Mapping[str, str] | None,
+                    fts_name: str, uses_fts5: bool) -> None:
+        """The state every base holds, whether it built its database or reads one."""
         self.pins: Mapping[str, str] = dict(pins or {})
         self.file_faults: list[str] = []
         self.entry_faults: list[str] = []
@@ -128,10 +137,11 @@ class Index(Generic[E]):
         #: an entry above it overlaps nothing, so the common ordered file never asks the database.
         self._top: dict[tuple[int, str, str], int] = {}
         self._columns = ", ".join((COLUMNS, *(c.split()[0] for c in self.EXTRA)))
-        self._db = sqlite3.connect(":memory:", check_same_thread=False)
-        self._db.executescript(_SCHEMA.format(extra="".join(f", {c}" for c in self.EXTRA)))
-        self.uses_fts5 = fts5 is not False and self._create_fts()
-        self._fallback = None if self.uses_fts5 else text.Fallback(self.FIELDS)
+        self._db = db
+        #: The full-text table a search reads, qualified when a base serves one out of a file.
+        self._fts_name = fts_name
+        self.uses_fts5 = uses_fts5
+        self._fallback = None if uses_fts5 else text.Fallback(self.FIELDS)
 
     def _fts(self) -> str:
         return (f"CREATE VIRTUAL TABLE entry_text USING fts5 ({', '.join(self.FIELDS)}, "
@@ -161,8 +171,10 @@ class Index(Generic[E]):
         raise NotImplementedError
 
     def _hold(self, got: Keyed) -> None:
-        """Keep of an entry held back only what says it exists: its id, kind, key and device."""
-        self._db.execute("INSERT OR IGNORE INTO held VALUES (?,?,?,?,?,?,?)",
+        """Keep of an entry held back only what says it exists: its id, scope, kind, key, the
+        numbers it covers and its device."""
+        self._db.execute("INSERT OR IGNORE INTO held (id, scope, kind, key, lo, hi, device) "
+                         "VALUES (?,?,?,?,?,?,?)",
                          (got.id, got.scope, got.kind, got.key, got.lo, got.hi, got.device))
 
     def _clash(self, got: Keyed, h: int) -> str:
@@ -420,7 +432,7 @@ class Index(Generic[E]):
         for tier in range(len(self.FIELDS) - 1, -1, -1):
             query = " AND ".join(t.fts(self.FIELDS[:tier + 1]) for t in asked)
             for (n,) in self._db.execute(
-                    "SELECT rowid FROM entry_text WHERE entry_text MATCH ?", (query,)):
+                    f"SELECT rowid FROM {self._fts_name} WHERE entry_text MATCH ?", (query,)):
                 found[n] = tier
         return found
 

@@ -64,7 +64,11 @@ def _named(base: Index[E], scope: str, o: Operand) -> list[tuple[str, bool, str]
             return [*((t, False, i) for i, t in _entry(base, "vector", o.value, scope)),
                     *_call(base, scope, o)]
         found = base.at(o.value, scope) if keyspelling.fits(o.value) else None
-        return [(_text(found[0].name, o.value, found[1]), o.live, found[0].id)] if found else []
+        if not found:
+            return []
+        entry, delta = found
+        shown: int | str = entry.key if not delta and ".." not in entry.key else o.value
+        return [(_text(entry.name, shown, delta), o.live, entry.id)]
     except KeyFault:
         return []
 

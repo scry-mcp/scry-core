@@ -1,28 +1,33 @@
-"""The base a server serves: its dictionaries written as rows (`scry-knowledge/2`), loaded once
-into the database of `scry_core.knowledge.index`, the sealed entries only.
+"""The base a server serves: its dictionaries written as rows (`scry-knowledge/2`), in the
+database of `scry_core.knowledge.index`, the sealed entries only. It is loaded from the JSON
+(`Base.load`, which reads the seal then) or opened from a file a build already sealed
+(`Base.open`).
 
-An entry is served when every part of it is sealed at the seal it gives now
-(`scry_core.knowledge.sealed`); one held back keeps only its id, kind, key and device, to say it
-exists. A served entry's rows live in their own table, in the order a reply shows them (the `doc`
-rows, then each emulator's notes), with the verdict each emulator gave on each `doc` row, and the
-full-text index holds the rows' text beside the names. No Python object is kept per entry: an
-entry and its rows are built from the database when one is asked for.
+A load serves the entries whose every part is sealed at the seal it gives now
+(`scry_core.knowledge.sealed`); a build records that decision and a file serves it as built. An
+entry held back keeps only what says it exists: its id, scope, kind, key, the numbers it covers
+and its device. A served entry's rows live in their own table, in the order a reply shows them
+(the `doc` rows, then each emulator's notes), with the verdict each emulator gave on each `doc`
+row, and the full-text index holds the rows' text beside the names. No Python object is kept per
+entry: an entry and its rows are built from the database when one is asked for.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping, Sequence
+import sqlite3
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from typing import Any, Required, TypedDict, cast
 
-from scry_core.knowledge import callees, keys, quote, rows, sealed, shared
+from scry_core.knowledge import callees, keys, quote, rows, sealed, shared, text
 from scry_core.knowledge.index import Found, Index, files
 from scry_core.knowledge.sources import SCHEMES
 
-__all__ = ["DIRECTORY", "Base", "dictionaries", "Cite", "EntryReply", "Found", "RowReply", "Served"]
+__all__ = ["DIRECTORY", "Base", "Cite", "EntryReply", "Found", "RowReply", "Served",
+           "dictionaries", "documents", "pins_of"]
 
 #: A package's dictionaries of rows sit in its `knowledge_rows` directory.
 DIRECTORY = "knowledge_rows"
@@ -89,7 +94,8 @@ class EntryReply(TypedDict, total=False):
 
 @dataclass(frozen=True)
 class Served:
-    """One entry as the base serves it; `h` is its dictionary's place in `Base.dictionaries`."""
+    """One entry as the base serves it; `h` is the dictionary it was loaded from, by its place
+    in the source (a loaded base) or in the file's `dictionary` table (an opened one)."""
 
     n: int
     id: str
@@ -136,7 +142,7 @@ def _verdicts(entry: rows.Entry, emulators: Sequence[str]) -> list[tuple[str, st
     return [(n, emulator, what) for (n, emulator), what in sorted(got.items())]
 
 
-def _documents(source: str | Path) -> dict[str, quote.Datasheet]:
+def documents(source: str | Path) -> dict[str, quote.Datasheet]:
     """The document table a source's quotes name: scry-core's and the source package's own."""
     if isinstance(source, Path):
         return quote.table_for(source / "dictionary.json")
@@ -146,6 +152,82 @@ def _documents(source: str | Path) -> dict[str, quote.Datasheet]:
         table.update(quote.parse_datasheets(beside.read_text(encoding="utf-8"),
                                             f"{source}/knowledge_index/datasheets.json"))
     return table
+
+
+def pins_of(texts: Iterable[str]) -> dict[str, str]:
+    """The pins the dictionary rows name, each scheme once: two rows pinning a scheme
+    differently cannot describe one base."""
+    pins: dict[str, str] = {}
+    for held in texts:
+        for scheme, pin in json.loads(held).items():
+            if pins.setdefault(scheme, pin) != pin:
+                raise ValueError(f"the base pins {scheme} at {pins[scheme]!r} and at {pin!r}")
+    return pins
+
+
+def _sql_text(value: str) -> str:
+    """`value` as SQL text: a view's definition takes literals, never bound parameters."""
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _attached(path: Path, packages: Sequence[str], served: bool) -> sqlite3.Connection:
+    """An in-memory database that reads `path` through `src`, its entry tables narrowed to
+    `packages` (every dictionary when empty) and, when `served`, to the entries the seal served.
+    The connection is `query_only`, so nothing on it writes the file."""
+    if not path.is_file():
+        raise FileNotFoundError(f"no such base: {path}")
+    db = sqlite3.connect(":memory:")
+    db.execute("ATTACH DATABASE ? AS src", (str(path),))
+    known = {name for (name,) in db.execute("SELECT DISTINCT package FROM src.dictionary")}
+    missing = [p for p in packages if p not in known]
+    if missing:
+        raise ValueError(f"{path.name} holds no dictionary of {', '.join(missing)}")
+    pick = ("1 = 1" if not packages
+            else f"package IN ({', '.join(_sql_text(p) for p in packages)})")
+    entries = f"SELECT n FROM src.entry WHERE h IN (SELECT h FROM src.dictionary WHERE {pick})"
+    if served:
+        entries += " AND served = 1"
+    db.execute(f"CREATE TEMP VIEW entry AS SELECT * FROM src.entry WHERE n IN ({entries})")
+    for table in ("alias", "relation", "device_port"):
+        db.execute(f"CREATE TEMP VIEW {table} AS SELECT * FROM src.{table} "
+                   f"WHERE n IN ({entries})")
+    for table, column in (("row", "e"), ("verdict", "e")):
+        db.execute(f"CREATE TEMP VIEW {table} AS SELECT * FROM src.{table} "
+                   f"WHERE {column} IN ({entries})")
+    held = f"SELECT id, scope, kind, key, lo, hi, device FROM src.held WHERE {pick}" \
+        if served else "SELECT id, scope, kind, key, lo, hi, device FROM src.held WHERE 0"
+    db.execute(f"CREATE TEMP VIEW held AS {held}")
+    db.execute("PRAGMA query_only = ON")
+    return db
+
+
+def _has_fts(db: sqlite3.Connection) -> bool:
+    """Whether this connection's SQLite reads the base's full-text table."""
+    try:
+        db.execute("SELECT rowid FROM src.entry_text LIMIT 1").fetchall()
+    except sqlite3.OperationalError:
+        return False
+    return True
+
+
+def _fill_fallback(fallback: text.Fallback | None, db: sqlite3.Connection) -> None:
+    """Index the words of the entries and rows the views serve, for a host with no FTS5: the
+    fields and words the build wrote into `entry_text`."""
+    assert fallback is not None
+    said: dict[int, set[str]] = {}
+    for n, body in db.execute("SELECT e, text FROM row"):
+        said.setdefault(n, set()).update(text.words(body))
+    for n, name, aliases in db.execute("SELECT n, name, aliases FROM entry"):
+        fallback.add(n, {"name": set(text.words(name)),
+                         "aliases": set(text.words(" ".join(json.loads(aliases)))),
+                         "rows": said.get(n, set())})
+    fallback.freeze()
+
+
+def _header(row: Sequence[Any]) -> rows.Header:
+    """A dictionary as the file records it; the parts no served lookup reads stay empty."""
+    name, title, kind, scope, covers, source = row
+    return rows.Header(name, title, kind, scope, covers, source, (), {}, (), (), (), {}, ())
 
 
 def dictionaries(source: str | Path) -> Iterator[tuple[str, rows.Dictionary | None, list[str]]]:
@@ -166,31 +248,79 @@ class Base(Index[Served]):
     the checks of the files take (`unfiltered`), never a server's."""
 
     FIELDS = ("name", "aliases", "rows")
-    EXTRA = ("aliases TEXT NOT NULL", "source TEXT NOT NULL")
+    #: `served` is what the seal decided at build time; a base loaded from JSON always writes 1,
+    #: since only the entries the lock seals reach `_insert`.
+    EXTRA = ("aliases TEXT NOT NULL", "source TEXT NOT NULL",
+             "served INTEGER NOT NULL DEFAULT 1")
 
     def __init__(self, sources: Sequence[str | Path], lock: sealed.Lock | None,
-                 fts5: bool | None = None, pins: Mapping[str, str] | None = None) -> None:
-        self._sources, self._fts5_asked = tuple(sources), fts5
-        self.dictionaries: list[rows.Header] = []
-        self.documents: dict[str, quote.Datasheet] = {}
-        super().__init__(fts5, shared.PINS if pins is None else pins)
+                 fts5: bool | None = None, pins: Mapping[str, str] | None = None,
+                 path: Path | None = None) -> None:
+        self._identify(sources, path, fts5=fts5)
+        super().__init__(fts5, shared.PINS if pins is None else pins, path)
         self._db.executescript(_TABLES)
         for source in sources:
             self._read(source, lock)
+        if path is not None:
+            self._db.commit()
         self._finish()
+
+    def _identify(self, sources: Sequence[str | Path], path: Path | None,
+                  packages: Sequence[str] = (), fts5: bool | None = None) -> None:
+        """What names a base and the dictionaries it holds, whatever opened it: the sources or
+        packages, the file it serves, and the dictionaries and documents a load fills in."""
+        self._sources: tuple[str | Path, ...] = tuple(sources)
+        #: The built file this base serves from, when it was opened instead of loaded, and the
+        #: packages its dictionaries were built from.
+        self.path: Path | None = path
+        self._packages: tuple[str, ...] = tuple(packages)
+        self._fts5_asked: bool | None = fts5
+        self.dictionaries: list[rows.Header] = []
+        self.documents: dict[str, quote.Datasheet] = {}
 
     @classmethod
     def load(cls, *sources: str | Path, lock: sealed.Lock, fts5: bool | None = None,
              pins: Mapping[str, str] | None = None) -> Base:
         return cls(sources, lock, fts5, pins)
 
+    @classmethod
+    def open(cls, path: str | Path, sources: Sequence[str] = (), served: bool = True) -> Base:
+        """The base a built file holds, served read-only from it: the dictionaries of `sources`
+        (the packages it was built from; every one when empty) and, unless `served` is False,
+        only the entries the seal served. The lookups are `Index`'s: the file's tables answer
+        under the same names, narrowed to the entries this base serves. The entries keep the
+        order the file was built in, which is no server's source order; a host whose SQLite has
+        no FTS5 searches the words read back from the file."""
+        held, packages = Path(path), tuple(sources)
+        got = cls.__new__(cls)
+        got._identify(packages, held, packages)
+        db = _attached(held, packages, served)
+        fts = _has_fts(db)
+        got._initialize(db, pins_of(text for (text,) in db.execute(
+            "SELECT pins FROM src.dictionary ORDER BY h")), "src.entry_text", fts)
+        if not fts:
+            _fill_fallback(got._fallback, db)
+        where = ("1 = 1" if not packages
+                 else f"package IN ({', '.join(_sql_text(p) for p in packages)})")
+        got.dictionaries = [_header(row) for row in db.execute(
+            "SELECT name, title, kind, scope, covers, source FROM src.dictionary "
+            f"WHERE {where} ORDER BY h")]
+        got.documents = {name: quote.Datasheet(*fields) for name, *fields in db.execute(
+            "SELECT name, title, url, archive, kind, text, tool, tool_version, pdf, capture "
+            f"FROM src.document WHERE {where} ORDER BY name")}
+        got._count = int(db.execute("SELECT COUNT(*) FROM entry").fetchone()[0])
+        return got
+
     def unfiltered(self) -> Base:
-        """The same dictionaries with every entry loaded, sealed or not."""
+        """The same dictionaries with every entry loaded, sealed or not: the file without its
+        `served` filter, or the JSON sources when the base was loaded from them."""
+        if self.path is not None:
+            return Base.open(self.path, self._packages, served=False)
         return Base(self._sources, None, self._fts5_asked, self.pins)
 
     def _read(self, source: str | Path, lock: sealed.Lock | None) -> None:
         try:
-            self.documents.update(_documents(source))
+            self.documents.update(documents(source))
             for label, dictionary, faults in dictionaries(source):
                 self.file_faults.extend(f"{label}: {f}" for f in faults)
                 if dictionary is None:
@@ -217,7 +347,7 @@ class Base(Index[Served]):
             self.load_faults.append(f"{header.dictionary}: {clash}")
             return
         shown = _shown(entry, dictionary.emulators)
-        n = self._insert(got, h, (json.dumps(list(entry.aliases)), got.source), entry.aliases,
+        n = self._insert(got, h, (json.dumps(list(entry.aliases)), got.source, 1), entry.aliases,
                          {"name": entry.name, "aliases": " ".join(entry.aliases),
                           "rows": " ".join(r.text for r in shown)},
                          span.hi if memory else None)
@@ -233,7 +363,7 @@ class Base(Index[Served]):
                              [(n, *v) for v in _verdicts(entry, dictionary.emulators)])
 
     def _entry(self, row: Sequence[Any]) -> Served:
-        n, id_, scope, kind, key, access, lo, hi, a_lo, _, name, device, h, aliases, source = row
+        n, id_, scope, kind, key, access, lo, hi, a_lo, _, name, device, h, aliases, source, _ = row
         return Served(n, id_, scope, kind, key, access, name, tuple(json.loads(aliases)), source,
                       h, lo, hi, a_lo, device)
 

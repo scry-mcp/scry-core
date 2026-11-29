@@ -350,6 +350,29 @@ def scopes_line(scopes: Sequence[str]) -> str:
     return f"Scopes: {', '.join(scopes) or 'none'}."
 
 
+#: What a note is, said beside the base's coverage: the sentence every server's `instructions`
+#: carries, so the one about a note is written once.
+NOTE_CLAUSE = ("A disassembled line and the stop's `instruction` already carry a note from the "
+               "base, and a note is `live` only when the stop's registers named it.")
+
+
+def coverage_line(base: Answers, live_kinds: Sequence[str] = ()) -> str:
+    """The sentence a server's `instructions` carry about its base: how many entries it serves
+    and of which kinds, which kinds its running machine also answers for, and what a note is."""
+    kinds = base.kinds()
+    said = (f"Base: {prose.counted(len(base), 'entry', 'entries')} of {_words(kinds)}."
+            if kinds else "Base: no entry is served.")
+    if live_kinds:
+        said += f" The running machine also answers for {_words(tuple(live_kinds))}."
+    return f"{said} {NOTE_CLAUSE}"
+
+
+def _words(items: Sequence[str]) -> str:
+    """The items as a sentence lists them: `a`, `a and b`, `a, b and c`."""
+    *rest, last = items
+    return f"{', '.join(rest)} and {last}" if rest else last
+
+
 def summary(args: dict[str, Any], reply: dict[str, Any]) -> str:
     """The one line a reader sees first: what was asked and what answered."""
     query = reply["query"]

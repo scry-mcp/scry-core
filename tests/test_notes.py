@@ -6,23 +6,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from null_server import a_row, rows_of, write_rows
+from null_server import a_named, a_row, rows_of, write_rows
 
 from scry_core import notes
 from scry_core.knowledge.base import Base
 from scry_core.knowledge.index import E, Index
 from scry_core.notes import Note, Operand
-
-
-def a_named(key: str, name: str, **fields: object) -> dict[str, object]:
-    """One entry of the fixture, with the rows its kind owes; `placed` adds the emulator's row
-    that reaches it, which a port or a memory area needs."""
-    placed = fields.pop("placed", False)
-    rows = [a_row(1, "is", f"The {name}.")]
-    if placed:
-        rows.append({**a_row(2, "place", "The emulator reaches it here.", of="dosbox-x"),
-                     "vs": "place"})
-    return {"key": key, "name": name, "regions": [], "closed": [], **fields, "rows": rows}
 
 
 def a_call(key: str, name: str) -> dict[str, object]:
@@ -98,6 +87,20 @@ def test_an_address_the_instruction_names_outright_is_named_with_how_far_in_it_i
         base: Base) -> None:
     assert _note(base, Operand("address", 0x449)) == Note("video mode (0x449)", False)
     assert _note(base, Operand("address", 0x450)) == Note("BIOS data area+0x50 (0x450)", False)
+
+
+def test_an_address_is_shown_as_the_base_keys_it_and_not_as_its_linear_form(
+        tmp_path: Path) -> None:
+    """DOS makes 0040:0049 the same byte as 0x449; the note names the byte the way its dictionary
+    does, and a range still shows where inside it the address sits."""
+    write_rows(tmp_path, "bda", "memory", "ibm-pc", [
+        a_named("0040:0049", "video mode", placed=True),
+        a_named("0x417..0x418", "keyboard flags", placed=True)])
+    base = Base((tmp_path,), None)
+    assert base.faults() == []
+    assert _note(base, Operand("address", 0x449)) == Note("video mode (0040:0049)", False)
+    assert _note(base, Operand("address", 0x417)) == Note("keyboard flags (0x417)", False)
+    assert _note(base, Operand("address", 0x418)) == Note("keyboard flags+0x1 (0x418)", False)
 
 
 def test_what_the_base_cannot_name_is_left_out_and_a_line_naming_nothing_has_no_note(

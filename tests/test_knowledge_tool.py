@@ -390,6 +390,38 @@ def test_the_summary_says_what_was_asked_and_what_answered(base: rows_base.Base)
         "kind port key 0x3C6: no entry; the base holds")
 
 
+def test_the_coverage_line_says_what_the_base_serves_and_what_a_note_is(
+        base: rows_base.Base) -> None:
+    assert knowledge_tool.coverage_line(base) == (
+        "Base: 6 entries of call, port, device and register. "
+        "A disassembled line and the stop's `instruction` already carry a note from the base, "
+        "and a note is `live` only when the stop's registers named it.")
+
+
+def test_the_coverage_line_names_the_kinds_the_machine_answers_for(
+        base: rows_base.Base) -> None:
+    line = knowledge_tool.coverage_line(base, live_kinds=("memory", "input", "device"))
+    assert line == (
+        "Base: 6 entries of call, port, device and register. The running machine also "
+        "answers for memory, input and device. A disassembled line and the stop's "
+        "`instruction` already carry a note from the base, and a note is `live` only when the "
+        "stop's registers named it.")
+    one = knowledge_tool.coverage_line(base, live_kinds=("input",))
+    assert "The running machine also answers for input." in one
+
+
+def test_the_coverage_line_of_a_base_with_no_entry_says_so(tmp_path: Path) -> None:
+    empty = rows_base.Base((tmp_path,), None)
+    line = knowledge_tool.coverage_line(empty)
+    assert line.startswith("Base: no entry is served. A disassembled line")
+
+
+def test_the_coverage_line_fits_the_room_a_server_leaves_it(base: rows_base.Base) -> None:
+    line = knowledge_tool.coverage_line(base, live_kinds=("memory", "input", "device"))
+    assert client_cap.utf16_units(line) < 400
+    assert "  " not in line and line.endswith("registers named it.")
+
+
 def test_a_reply_of_the_body_is_one_the_model_accepts(base: rows_base.Base) -> None:
     judge = reply_schema.judged(knowledge_tool.KnowledgeFindReply)
     asked: list[dict[str, Any]] = [{"kind": "port"}, {"id": "ibm-pc:call:0x21/0x4C"},
