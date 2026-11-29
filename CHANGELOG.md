@@ -2,6 +2,12 @@
 
 What a server author notices. A client's view of each server is in that server's own changelog.
 
+## 0.126.0
+
+- A long value an example cuts is its head and an ellipsis: the count it used to carry beside
+  the text is gone, so a server that pins this regenerates its stored examples and every page
+  shows the text in the room the count took.
+
 ## 0.125.0
 
 - `reference.Registry` takes what each tool stands on (`standing`, a `Facility` per tool) and the
