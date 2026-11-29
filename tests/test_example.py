@@ -13,7 +13,9 @@ from scry_core import example
 def test_a_long_value_is_abridged_to_its_shape() -> None:
     shown = example.abridged({"rows": list(range(20)), "text": "x" * 1000, "n": 3})
     assert shown["rows"][-1] == f"... {20 - example.ABRIDGED_ITEMS} more"
-    assert shown["text"].endswith(" ... (1000 characters)") and shown["n"] == 3
+    assert shown["text"] == "x" * example.ABRIDGED_CHARS + example.ELIDED
+    assert "characters)" not in shown["text"], "a cut value never counts what it left out"
+    assert shown["n"] == 3
 
 
 def test_a_small_flat_object_inside_a_reply_is_one_line_and_the_reply_itself_is_not() -> None:
@@ -108,7 +110,8 @@ def test_an_excerpt_shows_the_named_fields_in_their_order_and_cuts_a_long_string
     lines = text.splitlines()
     assert lines[1] == '  "hits_total": 1,' and lines[2].startswith('  "summary": "sss'), text
     assert all(len(line) <= example.COLUMNS for line in lines), text
-    assert "(300 characters)" in lines[2], "a cut string says how long it was"
+    assert lines[2].endswith(example.ELIDED + '"'), "a cut string ends where it is cut"
+    assert "characters)" not in text, "a cut string never counts what it left out"
     with pytest.raises(ValueError, match=r"shows \['gone'\], which the reply does not carry"):
         example.excerpt(reply, ("gone",))
 

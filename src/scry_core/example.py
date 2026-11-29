@@ -43,15 +43,14 @@ def sentences(text: str) -> int:
 
 
 def abridged(value: Any, chars: int = ABRIDGED_CHARS, items: int = ABRIDGED_ITEMS) -> Any:
-    """`value` cut to its shape: a long list's first `items` then `... N more`, a long string's
-    head."""
+    """`value` cut to its shape: a long list's first `items`, a long string's head."""
     if isinstance(value, dict):
         return {k: abridged(v, chars, items) for k, v in value.items()}
     if isinstance(value, list | tuple):
         kept = [abridged(v, chars, items) for v in value[:items]]
         return kept + ([f"... {len(value) - items} more"] if len(value) > items else [])
     if isinstance(value, str) and len(value) > chars:
-        return f"{value[:chars]} ... ({len(value)} characters)"
+        return f"{value[:chars]}{ELIDED}"
     return value
 
 

@@ -1461,7 +1461,8 @@ def _asked(start: dict[str, Any], shown: tuple[str, ...]) -> list[d.Step]:
 def test_a_long_reply_is_shown_in_the_flow_abridged(tmp_path: Path, log: Path) -> None:
     flow = _flow_of(tmp_path, {"value": 7, "binary": "x" * 1000})
     call, reply = flow.split("Reply, 3 of ", 1)
-    assert " ... (1000 characters)" in reply and "x" * 61 not in reply, flow
+    assert example.ELIDED in reply and "x" * 61 not in reply, flow
+    assert "characters)" not in reply, "a cut value never counts what it left out"
     assert f'binary="{"x" * 16}{example.ELIDED}{"x" * 16}"' in call, "a call's long value is cut"
     assert all(len(line) <= example.COLUMNS for line in flow.splitlines()), flow
 

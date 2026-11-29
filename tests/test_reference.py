@@ -786,7 +786,7 @@ def test_an_example_keeps_the_shape_of_a_long_reply_and_spells_the_host_s_paths(
     rows = shown["reply"]["rows"]
     assert rows[:example.ABRIDGED_ITEMS] == list(range(example.ABRIDGED_ITEMS))
     assert rows[-1] == f"... {20 - example.ABRIDGED_ITEMS} more", rows
-    assert shown["reply"]["text"] == "x" * example.ABRIDGED_CHARS + " ... (1000 characters)"
+    assert shown["reply"]["text"] == "x" * example.ABRIDGED_CHARS + example.ELIDED
     assert shown["reply"]["path"] == "./out.png"
     assert shown["reply"]["pid"] == demo.VOLATILE_MARK, "a pid is the run's, not the tool's"
 
