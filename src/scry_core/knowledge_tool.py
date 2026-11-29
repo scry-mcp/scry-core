@@ -352,8 +352,8 @@ def scopes_line(scopes: Sequence[str]) -> str:
 
 #: What a note is, said beside the base's coverage: the sentence every server's `instructions`
 #: carries, so the one about a note is written once.
-NOTE_CLAUSE = ("A disassembled line and the stop's `instruction` already carry a note from the "
-               "base, and a note is `live` only when the stop's registers named it.")
+NOTE_CLAUSE = ("A disassembled line and the stop's `instruction` already carry a note naming "
+               "what it touches, and a note is `live` only when the stop's registers named it.")
 
 
 def coverage_line(base: Answers, live_kinds: Sequence[str] = ()) -> str:

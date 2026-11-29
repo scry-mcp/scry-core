@@ -173,10 +173,11 @@ def _sql_text(value: str) -> str:
 def _attached(path: Path, packages: Sequence[str], served: bool) -> sqlite3.Connection:
     """An in-memory database that reads `path` through `src`, its entry tables narrowed to
     `packages` (every dictionary when empty) and, when `served`, to the entries the seal served.
-    The connection is `query_only`, so nothing on it writes the file."""
+    The connection is `query_only` and shared with the server's worker threads, so nothing on
+    it writes the file."""
     if not path.is_file():
         raise FileNotFoundError(f"no such base: {path}")
-    db = sqlite3.connect(":memory:")
+    db = sqlite3.connect(":memory:", check_same_thread=False)
     db.execute("ATTACH DATABASE ? AS src", (str(path),))
     known = {name for (name,) in db.execute("SELECT DISTINCT package FROM src.dictionary")}
     missing = [p for p in packages if p not in known]

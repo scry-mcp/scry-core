@@ -8,6 +8,7 @@ import runpy
 import shutil
 import sqlite3
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +70,28 @@ def test_the_file_serves_exactly_what_the_json_serves(core_file: Path) -> None:
         found, want = opened.search(words=words, limit=50), loaded.search(words=words, limit=50)
         assert [e.id for e in found.entries] == [e.id for e in want.entries], words
         assert (found.total, found.examined) == (want.total, want.examined), words
+
+
+def test_the_built_base_is_asked_from_another_thread(core_file: Path) -> None:
+    """A server opens its base on one thread; the SDK runs each tool body on a worker thread."""
+    opened = base.Base.open(core_file, ("scry_core",))
+    id_ = opened.ids()[0]
+    seen: list[str] = []
+    errors: list[BaseException] = []
+
+    def ask() -> None:
+        try:
+            found = opened.by_id(id_)
+            assert found is not None
+            seen.extend(opened.ids())
+        except BaseException as bad:
+            errors.append(bad)
+
+    worker = threading.Thread(target=ask)
+    worker.start()
+    worker.join()
+    assert errors == []
+    assert seen
 
 
 def test_the_filter_is_the_whole_of_what_a_base_serves(core_file: Path) -> None:

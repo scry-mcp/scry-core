@@ -394,8 +394,8 @@ def test_the_coverage_line_says_what_the_base_serves_and_what_a_note_is(
         base: rows_base.Base) -> None:
     assert knowledge_tool.coverage_line(base) == (
         "Base: 6 entries of call, port, device and register. "
-        "A disassembled line and the stop's `instruction` already carry a note from the base, "
-        "and a note is `live` only when the stop's registers named it.")
+        "A disassembled line and the stop's `instruction` already carry a note naming what it "
+        "touches, and a note is `live` only when the stop's registers named it.")
 
 
 def test_the_coverage_line_names_the_kinds_the_machine_answers_for(
@@ -404,8 +404,8 @@ def test_the_coverage_line_names_the_kinds_the_machine_answers_for(
     assert line == (
         "Base: 6 entries of call, port, device and register. The running machine also "
         "answers for memory, input and device. A disassembled line and the stop's "
-        "`instruction` already carry a note from the base, and a note is `live` only when the "
-        "stop's registers named it.")
+        "`instruction` already carry a note naming what it touches, and a note is `live` only "
+        "when the stop's registers named it.")
     one = knowledge_tool.coverage_line(base, live_kinds=("input",))
     assert "The running machine also answers for input." in one
 
