@@ -400,13 +400,18 @@ declaration; `scry_core.knowledge` loads, searches and checks them, and
     sealed again, a row whose digest is unchanged keeps its judgement, a reopened row that was
     not rewritten is refused, and the reader who judged what was reopened (the rows named, or the
     part) does not seal it again. Both commands exit 0 done and 1 refused, writing nothing.
-  - The base: `knowledge.base.Base.load(<package or directory>..., lock=...)` serves an entry
-    only when every part of it (the official one and each emulator's) is sealed at the seal it
-    gives now; one held back keeps its id, kind and key, so `knowledge_find` says it exists and
-    is not confirmed (`unconfirmed`). `Base.unfiltered()` is the view the checks of the files
-    take. The rows sit in the database in the order a reply shows them, with each emulator's
-    verdict on each `doc` row; the search reads the names, the aliases and the rows' text.
+  - The base: a server serves the published `scry-kb-data` file through
+    `Base.open(scry_kb_data.DB, sources=(<its package>, "scry_core"))`, importing
+    `scry_kb_data` inside the function that loads it. The seal is applied at build
+    (`python -m scry_core.knowledge.build`); the builder and the checks read the dictionaries of
+    rows themselves through `knowledge.base.Base.load(<package>, lock=...)`, and
     `knowledge.shared.rows_lock()` is the lock of the shared dictionaries.
+  - An entry is served only when every part of it (the official one and each emulator's) is
+    sealed at the seal it gives now; one held back keeps its id, kind and key, so
+    `knowledge_find` says it exists and is not confirmed (`unconfirmed`). `Base.unfiltered()` is
+    the view the checks of the files take. The rows sit in the database in the order a reply
+    shows them, with each emulator's verdict on each `doc` row; the search reads the names, the
+    aliases and the rows' text.
   - `knowledge_find` over it answers an entry whole with its `rows`: the `doc` rows, each with
     `verdicts` (per emulator: as documented, differs, absent or unfollowed), then each emulator's
     notes with `vs` and the `row` they name; each row's `cites` says where its lines are (the
