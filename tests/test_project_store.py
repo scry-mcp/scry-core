@@ -426,6 +426,25 @@ def test_the_reply_block_names_the_profile_its_file_and_what_it_supplied(tmp_pat
     assert found.shown() == {"name": "dos", "file": str(entry), "supplied": ["program"]}
 
 
+def test_a_profile_key_with_no_value_is_not_one_it_fills(tmp_path: Path) -> None:
+    """Null and "" mean the call's own: neither is supplied, and a path left empty is not
+    resolved against the store's base as if it named the store."""
+    stored(tmp_path, {"conf": None, "cwd": "", "shared": False})
+    found = ps.applied("dos", starting=[tmp_path], keys=KEYS, path_keys=PATH_KEYS, given=set(),
+                       arguments={"conf": "", "cwd": "", "shared": True})
+    assert found.supplied == ["shared"], found.supplied
+    assert found.arguments == {"conf": "", "cwd": "", "shared": False}, found.arguments
+
+
+def test_an_unknown_key_is_refused_even_when_it_has_no_value(tmp_path: Path) -> None:
+    """A key the server does not take is refused by name, a null beside it included: it is a
+    misspelling, not an absence."""
+    stored(tmp_path, {"steps": None})
+    with pytest.raises(Invalid, match="steps"):
+        ps.applied("dos", starting=[tmp_path], keys=KEYS, path_keys=PATH_KEYS, given=set(),
+                   arguments={})
+
+
 def test_a_profile_found_nowhere_is_refused_naming_the_directories_searched(
         tmp_path: Path) -> None:
     with pytest.raises(Invalid, match="searched"):

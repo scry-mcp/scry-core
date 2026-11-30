@@ -125,6 +125,8 @@ def read(entry: Path, keys: Collection[str], path_keys: Collection[str] = (), *,
         raise Invalid("bad_argument", f"{where} sets {_listed(extra)}, which a start profile does "
                       "not take: its keys are the arguments the reading server hands in")
     env = os.environ if environ is None else environ
+    # No value means absent: null and "" leave the call's own.
+    values = {key: value for key, value in values.items() if value not in (None, "")}
     resolved = {key: _texts(value, base, state, env, where) for key, value in values.items()}
     return {key: _paths(value, base, LISTS.get(key, "")) if key in path_keys else value
             for key, value in resolved.items()}
