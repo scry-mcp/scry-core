@@ -2,6 +2,12 @@
 
 What a server author notices. A client's view of each server is in that server's own changelog.
 
+## 0.127.2
+
+- A start profile's key with a null or empty value is no longer one it supplies: `supplied`
+  names only what the profile filled, and a path left empty is not resolved against the
+  store's base, so a server's own defaults and a profile cannot both claim one argument.
+
 ## 0.127.1
 
 - `knowledge.Base.open` answers from the thread a server runs a tool body on: the connection it
