@@ -2,6 +2,28 @@
 
 What a server author notices. A client's view of each server is in that server's own changelog.
 
+## 0.128.0
+
+- A demo can carry its run's own sound: `Demo.sound` names the step whose reply carries the WAV
+  and `Demo.sound_path` the file when no reply does; with either, `--update-readme` writes
+  `loop.webm` beside the loop, the cut's own stretch of that sound, and a decorated loop
+  decorates the film's pictures too, so the movie shows the frames the WebP shows.
+- `motion.build` takes the sampling rate and the canvas a loop is written at; the defaults keep
+  today's 30 frames a second and whole-pixel upscaling, and `Demo.rate` and `Demo.canvas`
+  forward them. A named canvas resamples the recording's frame instead of scaling it, and every
+  frame lasts the source frames it stands for, so the clip plays at the source's speed.
+- `motion.BUDGET_BYTES` is 680,000 bytes: a longer loop of a game whose frames are heavy can fit.
+  A loop is lossless where it fits and lossy otherwise.
+- `game_demo.Binding` carries what a platform does differently: `read_max`, the most bytes one
+  read answers; `step_wait_ms` and `shot_wait_ms`; and `together`, for the steps that fire
+  several actions' keys at once. A game's script stays one, its binding says what changes.
+- `games.lineup` plays two perfect players from the block tables, each with its own moves, and
+  checks each turn's read against what it fired at.
+- `tool_replies.CaptureStartedFields`: a `debug` reply can name the capture file its line
+  started or stopped.
+- `capture_commands` holds the debugger's capture commands and the file each one names, the
+  recogniser both servers read a reply through.
+
 ## 0.127.2
 
 - A start profile's key with a null or empty value is no longer one it supplies: `supplied`
