@@ -9,6 +9,7 @@ import importlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import types
 from collections.abc import Mapping, Sequence
@@ -535,9 +536,9 @@ def _spied_build(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     seen: list[tuple[Any, ...]] = []
     real = motion.build
 
-    def spy(cuts: Any, work: Path, *rest: Any) -> motion.Built:
+    def spy(cuts: Any, work: Path, *rest: Any, **named: Any) -> motion.Built:
         seen.append(rest)
-        return real(cuts, work, *rest)
+        return real(cuts, work, *rest, **named)
 
     monkeypatch.setattr(motion, "build", spy)
     return seen
@@ -702,7 +703,7 @@ def test_a_loop_that_cuts_its_frames_cuts_the_still_beside_it_and_stale_holds_it
     demo = d.Demo(**{**demo.__dict__, "steps": [
         *demo.steps[:-1], d.Step("end", "close", drawn, lambda reply, run: "closed")]})
     built = motion.build
-    monkeypatch.setattr(motion, "build", lambda cuts, work: dataclasses.replace(
+    monkeypatch.setattr(motion, "build", lambda cuts, work, **_: dataclasses.replace(
         built(cuts, work), kept=motion.Box(1, 0, 1, 1, (2, 1))))
     assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
     still = _readme(demo).with_name("screen.png")
@@ -726,7 +727,7 @@ def test_a_still_that_cannot_be_cut_as_its_loop_leaves_every_file_as_it_was(
     demo = d.Demo(**{**demo.__dict__, "steps": [
         *demo.steps[:-1], d.Step("end", "close", drawn, lambda reply, run: "closed")]})
     built = motion.build
-    monkeypatch.setattr(motion, "build", lambda cuts, work: dataclasses.replace(
+    monkeypatch.setattr(motion, "build", lambda cuts, work, **_: dataclasses.replace(
         built(cuts, work), kept=motion.Box(0, 0, 2, 1, (3, 1))))
     before = _readme(demo).read_text()
     assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_INVALID
@@ -1655,3 +1656,321 @@ def test_expect_passes_a_true_claim_and_fails_a_false_one_with_its_reason() -> N
     d.expect(True, "never read")
     with pytest.raises(d.StepFailed, match="the value was not 8"):
         d.expect(False, "the value was not 8")
+
+
+def test_the_movie_is_the_loop_s_cuts_and_its_sound_in_one_ffmpeg_call(tmp_path: Path) -> None:
+    avi, other = tmp_path / "a.avi", tmp_path / "b.avi"
+    wav, dest = tmp_path / "s.wav", tmp_path / "loop.webm"
+    cuts = (motion.Cut(avi, 10, 20), motion.Cut(avi, 30, 20), motion.Cut(other, 0, 10))
+    whole = motion.Box(0, 0, 320, 200, (320, 200))
+    argv = d.movie_argv(cuts, wav, whole, dest, "ffmpeg")
+    assert argv[:5] == ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+    assert [argv[n + 1] for n, part in enumerate(argv[:-1]) if part == "-i"] == [
+        str(avi), str(other), str(wav)]
+    graph = argv[argv.index("-filter_complex") + 1]
+    assert graph == (
+        "[0:v]trim=start_frame=10:end_frame=30,setpts=PTS-STARTPTS[v0];"
+        "[0:v]trim=start_frame=30:end_frame=50,setpts=PTS-STARTPTS[v1];"
+        "[1:v]trim=start_frame=0:end_frame=10,setpts=PTS-STARTPTS[v2];"
+        "[v0][v1][v2]concat=n=3:v=1:a=0[vc];"
+        "[vc]crop=320:200:0:0,scale=960:720:flags=neighbor,setsar=1[v]")
+    assert argv[argv.index("-map") + 1] == "[v]"
+    assert argv[argv.index("-map", argv.index("-map") + 1) + 1] == "2:a", \
+        "the sound is the input after every recording"
+    assert argv[argv.index("-c:v") + 1] == "libvpx-vp9"
+    assert argv[argv.index("-c:a") + 1] == "libopus"
+    assert argv[-2:] == ["-shortest", str(dest)]
+
+
+def test_a_demo_naming_a_sound_step_it_does_not_have_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="as its sound, which is no step of it"):
+        d.declared(_moment_demo(tmp_path, sound="heard"))
+    with pytest.raises(ValueError, match="names a sound and no moment"):
+        d.declared(_demo(tmp_path, sound="end"))
+    with pytest.raises(ValueError, match="names a sound and no moment"):
+        d.declared(_demo(tmp_path, sound_path=lambda the_run: tmp_path / "capture.wav"))
+
+
+@needs_loop_programs
+def test_the_update_writes_the_loop_s_movie_with_its_sound(tmp_path: Path) -> None:
+    import wave
+
+    run = d.Run(dir=tmp_path / "out")
+    run.dir.mkdir()
+    sound = run.dir / "film.wav"
+    with wave.open(str(sound), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(48000)
+        out.writeframes(b"\x00\x00" * (48000 * FIXTURE_MS // 1000))
+    demo = _demo(tmp_path, sound="film")
+    run.replies["film"] = d.Reply({"status": "ok", "path": str(sound)})
+    shown = (motion.Cut(FIXTURE_AVI, 0, FIXTURE_FRAMES),)
+    built = motion.Built(data=b"the webp", cut_ms=(FIXTURE_MS,), lossless=True,
+                         kept=motion.Box(0, 0, 8, 8, (8, 8)))
+    dest, data = d._movie_from(demo, run, _readme(demo), shown, built)
+    assert dest == _readme(demo).with_name(d.MOVIE_NAME) == tmp_path / "demos" / "x" / "loop.webm"
+    assert data[:4] == b"\x1aE\xdf\xa3", "a matroska header"  # webm
+    assert (run.dir / d.MOVIE_NAME).is_file(), "the movie was built in the run's own directory"
+
+
+def test_a_movie_with_no_sound_file_is_refused(tmp_path: Path) -> None:
+    run = d.Run(dir=tmp_path)
+    demo = _demo(tmp_path, sound="film")
+    shown = (motion.Cut(FIXTURE_AVI, 0, FIXTURE_FRAMES),)
+    built = motion.Built(data=b"", cut_ms=(FIXTURE_MS,), lossless=True,
+                         kept=motion.Box(0, 0, 8, 8, (8, 8)))
+    with pytest.raises(verdict.Invalid, match="names no sound file"):
+        d._movie_from(demo, run, _readme(demo), shown, built)
+
+
+def test_a_movie_needs_a_sound_the_demo_names_and_a_file_the_run_wrote(tmp_path: Path) -> None:
+    run = d.Run(dir=tmp_path)
+    shown = (motion.Cut(FIXTURE_AVI, 0, FIXTURE_FRAMES),)
+    built = motion.Built(data=b"", cut_ms=(FIXTURE_MS,), lossless=True,
+                         kept=motion.Box(0, 0, 8, 8, (8, 8)))
+    captured = tmp_path / "capture.wav"
+    demo = _demo(tmp_path, sound_path=lambda the_run: captured)
+    with pytest.raises(verdict.Invalid, match="which this run did not write"):
+        d._movie_from(demo, run, _readme(demo), shown, built)
+    with pytest.raises(verdict.Invalid, match=r"names neither `sound` nor `sound_path`"):
+        d._movie_from(_demo(tmp_path), run, _readme(demo), shown, built)
+
+
+@needs_loop_programs
+def test_update_readme_writes_the_movie_from_the_wav_a_demo_s_sound_path_names(
+        tmp_path: Path, log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A capture's WAV is no step's reply, so the demo names it from the run."""
+    import wave
+
+    captured = tmp_path / "capture.wav"
+    with wave.open(str(captured), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(48000)
+        out.writeframes(b"\x00\x00" * (48000 * FIXTURE_MS // 1000))
+    asked: list[d.Run] = []
+    muxed: list[Path] = []
+    real_argv = d.movie_argv
+
+    def where(run: d.Run) -> Path:
+        asked.append(run)
+        return captured
+
+    def spy(cuts: Sequence[motion.Cut], sound: Path, box: motion.Box, dest: Path,
+            ffmpeg: str, offset: float = 0.0) -> list[str]:
+        muxed.append(sound)
+        return real_argv(cuts, sound, box, dest, ffmpeg, offset)
+
+    monkeypatch.setattr(d, "movie_argv", spy)
+    demo = _moment_demo(tmp_path, sound_path=where)
+    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
+    assert asked and asked[0].dir == (tmp_path / "out").resolve(), \
+        "`sound_path` was not asked with the run"
+    assert muxed == [captured], "the movie was muxed with another file than `sound_path` named"
+    movie = _readme(demo).with_name(d.MOVIE_NAME)
+    assert movie.read_bytes()[:4] == b"\x1aE\xdf\xa3", "a matroska header"
+
+
+#: The colour a decorator paints its mark in, and the share of a lost frame that still reads it.
+MARK = (255, 0, 255)
+
+
+def _painter(index: int) -> motion.Decorator:
+    """A decorator that paints a 4 x 4 mark at the top left of the frame `index` of a cut."""
+    def draw(n: int, numbers: Sequence[int], pictures: Sequence[motion.Picture],
+             rate: Fraction, box: motion.Box) -> list[motion.Picture]:
+        out = list(pictures)
+        picture = out[index]
+        rows = [picture.rgb[y * picture.width * 3:(y + 1) * picture.width * 3]
+                for y in range(picture.height)]
+        for y in range(min(4, picture.height)):
+            row = bytearray(rows[y])
+            for x in range(min(4, picture.width)):
+                row[x * 3:x * 3 + 3] = bytes(MARK)
+            rows[y] = bytes(row)
+        out[index] = motion.Picture(picture.width, picture.height, b"".join(rows), picture.ms)
+        return out
+    return draw
+
+
+def _decoded(path: Path, folder: Path) -> list[motion.Picture]:
+    """Every frame `ffmpeg` decodes from a loop or a movie, in playing order."""
+    folder.mkdir(parents=True)
+    done = subprocess.run([motion.programs()["ffmpeg"], "-v", "error", "-i", str(path),
+                           "-fps_mode", "passthrough", str(folder / "%03d.ppm")],
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return [motion.Picture(*motion.read_ppm(file.read_bytes()), 0)
+            for file in sorted(folder.glob("*.ppm"))]
+
+
+def _marked(frames: Sequence[motion.Picture]) -> list[int]:
+    """The indexes of the frames whose top left pixel is the decorator's mark, as VP9 keeps it."""
+    return [n for n, picture in enumerate(frames)
+            if picture.rgb[0] > 200 and picture.rgb[1] < 100 and picture.rgb[2] > 200]
+
+
+def _sound(path: Path, ms: int = FIXTURE_MS) -> Path:
+    """A silent WAV as long as the fixture's recording, at the run's own path."""
+    import wave
+
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(48000)
+        out.writeframes(b"\x00\x00" * (48000 * ms // 1000))
+    return path
+
+
+@needs_loop_programs
+def test_a_decorated_loop_and_its_movie_carry_the_same_drawn_picture(
+        tmp_path: Path, log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The decorator reaches the movie as well as the webp: one mark at one frame of each,
+    because the movie is built from the loop's decorated frames rather than the raw AVI."""
+    monkeypatch.setitem(sys.modules, "scry_core.decorate", types.ModuleType("scry_core.decorate"))
+    sound = _sound(tmp_path / "capture.wav")
+    demo = _moment_demo(tmp_path, sound_path=lambda run: sound,
+                        decorator=lambda demo, run, document: _painter(5))
+    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
+    loop = _readme(demo).with_name(motion.LOOP_NAME)
+    movie = _readme(demo).with_name(d.MOVIE_NAME)
+    shown = _decoded(loop, tmp_path / "webp-frames")
+    played = _decoded(movie, tmp_path / "movie-frames")
+    assert _marked(shown) == _marked(played) == [5], (len(shown), len(played))
+    assert [(p.width, p.height) for p in played] == [(p.width, p.height) for p in shown], \
+        "the movie and the loop are not shown at the same size"
+
+
+def _banded(tmp_path: Path) -> Path:
+    """A two-second recording whose border is a solid black band around a red 30x22 field at
+    (17, 13) of its 64x48 frames: the loop crops the band, and the movie must too. The odd
+    offset keeps the frame from reading as an emulator's doubled one, so the box is in the
+    recording's own pixels. ffv1 keeps the band one colour in every frame."""
+    source = tmp_path / "banded.avi"
+    done = subprocess.run(
+        [motion.programs()["ffmpeg"], "-v", "error", "-y", "-f", "lavfi",
+         "-i", "color=c=black:s=64x48:r=30:d=2", "-vf",
+         "drawbox=x=17:y=13:w=30:h=22:color=red:t=fill", "-c:v", "ffv1", str(source)],
+        capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return source
+
+
+@needs_loop_programs
+def test_the_movie_shows_the_loops_crop_and_not_the_whole_recording(tmp_path: Path) -> None:
+    """The movie is the loop's picture: the recording cropped to the box and scaled as the webp
+    is, so a demo whose box is a sub-rectangle does not show the whole frame stretched."""
+    source = _banded(tmp_path)
+    cut = motion.Cut(source, 0, 60)
+    built = motion.build((cut,), tmp_path / "loop")
+    assert built.kept == motion.Box(17, 12, 30, 24, (64, 48)), built.kept
+    loop = tmp_path / motion.LOOP_NAME
+    loop.write_bytes(built.data)
+    sound = _sound(tmp_path / "capture.wav")
+    demo = _moment_demo(tmp_path, sound_path=lambda run: sound)
+    run = d.Run(dir=tmp_path / "out")
+    run.dir.mkdir()
+    _dest, data = d._movie_from(demo, run, _readme(demo), (cut,), built)
+    movie = _readme(demo).with_name(d.MOVIE_NAME)
+    movie.write_bytes(data)
+    shown = _decoded(loop, tmp_path / "loop-frames")
+    played = _decoded(movie, tmp_path / "movie-frames")
+    assert {(p.width, p.height) for p in played} == {(p.width, p.height) for p in shown}, \
+        "the movie and the loop are not shown at the same size"
+    field = shown[0].rgb[0:3]
+    assert field[0] > 120 and field[1] < 90 and field[2] < 90, \
+        f"the loop's corner is {field.hex()}, not the field it was cropped to"
+    for picture in played:
+        corner = picture.rgb[0:3]
+        assert all(abs(a - b) <= 80 for a, b in zip(corner, field, strict=True)), \
+            f"the movie's corner is {corner.hex()}, not the loop's {field.hex()}: the whole " \
+            "frame is shown"
+
+
+@needs_loop_programs
+def test_a_demo_with_no_decorator_keeps_its_movie_made_from_the_recordings(
+        tmp_path: Path, log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing changes for a demo without a decorator: the movie is the raw cuts and the WAV."""
+    sound = _sound(tmp_path / "capture.wav")
+    muxed: list[tuple[Sequence[motion.Cut], Path, motion.Box]] = []
+    real = d.movie_argv
+
+    def spy(cuts: Sequence[motion.Cut], path: Path, box: motion.Box, dest: Path,
+            ffmpeg: str, offset: float = 0.0) -> list[str]:
+        muxed.append((cuts, path, box))
+        return real(cuts, path, box, dest, ffmpeg, offset)
+
+    monkeypatch.setattr(d, "movie_argv", spy)
+    monkeypatch.setattr(d, "frames_argv", lambda *a, **k: pytest.fail(
+        "a demo with no decorator built its movie from frames nothing drew"))
+    demo = _moment_demo(tmp_path, sound_path=lambda run: sound)
+    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
+    (cuts, path, box), = muxed
+    assert [cut.frames for cut in cuts] == [FIXTURE_FRAMES] and path == sound
+    assert box == motion.Box(0, 0, 8, 8, (8, 8)), \
+        "the movie was built from another box than the loop's"
+    movie = _readme(demo).with_name(d.MOVIE_NAME)
+    assert movie.read_bytes()[:4] == b"\x1aE\xdf\xa3", "a matroska header"
+    assert len(_decoded(movie, tmp_path / "movie-frames")) == FIXTURE_FRAMES, \
+        "the movie is not the raw cuts at the recording's own rate"
+
+
+def test_the_movie_of_a_drawn_loop_plays_each_frame_for_its_own_milliseconds(
+        tmp_path: Path) -> None:
+    frames = (motion.Picture(4, 2, bytes(24), 30), motion.Picture(4, 2, bytes(24), 70))
+    work = tmp_path / "work"
+    argv = d.frames_argv(frames, tmp_path / "s.wav", work, tmp_path / "m.webm", "ffmpeg")
+    assert argv[:5] == ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+    assert argv[argv.index("-vf") + 1] == \
+        "settb=tb=1/1000,setpts='gte(N,1)*30+gte(N,2)*70'", "each frame's start is the loop's"
+    assert argv[argv.index("-c:v") + 1] == "libvpx-vp9"
+    assert argv[argv.index("-c:a") + 1] == "libopus"
+    assert argv[-2:] == ["-shortest", str(tmp_path / "m.webm")]
+    assert (work / "frames.txt").read_text() == (
+        "file 'frame-00000.ppm'\nfile 'frame-00001.ppm'\nfile 'frame-00001.ppm'\n"), \
+        "the last frame does not hold the picture until the sound ends"
+    d.frames_argv(frames[:1], tmp_path / "s.wav", work, tmp_path / "m.webm", "ffmpeg")
+    assert sorted(file.name for file in work.glob("*.ppm")) == ["frame-00000.ppm"], \
+        "an earlier call's frames were left for this one"
+
+
+def _frame_starts(movie: Path) -> list[float]:
+    """Each video frame's start in seconds, as ffprobe reads the movie."""
+    probe = shutil.which("ffprobe")
+    if probe is None:
+        pytest.skip("ffprobe reads the movie's frame times")
+    done = subprocess.run([probe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                           "frame=pts_time", "-of", "csv=p=0", str(movie)],
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return [float(line.strip().rstrip(",")) for line in done.stdout.splitlines() if line.strip()]
+
+
+@needs_loop_programs
+def test_a_loop_of_more_than_a_hundred_kept_frames_makes_its_movie(tmp_path: Path) -> None:
+    """ffmpeg's expression parser recurses once per term of a plain sum and runs out past about
+    a hundred, and a drawn loop is longer than that: the balanced sum parses, and every frame
+    still starts where the loop's durations put it."""
+    frames = [motion.Picture(4, 2, bytes(24), 33) for _ in range(126)]
+    sound = _sound(tmp_path / "s.wav", 126 * 33)
+    movie = tmp_path / "long.webm"
+    argv = d.frames_argv(frames, sound, tmp_path / "work", movie, motion.programs()["ffmpeg"])
+    done = subprocess.run(argv, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr[-300:]
+    assert movie.is_file(), "the loop of 126 kept frames was not written"
+    starts = _frame_starts(movie)
+    assert starts[:len(frames)] == pytest.approx([n * 0.033 for n in range(len(frames))],
+                                                 abs=0.002)
+
+
+def test_the_shift_is_a_balanced_tree_and_not_one_long_sum(tmp_path: Path) -> None:
+    """The additions are nested in pairs, which is what keeps ffmpeg's recursive parser inside
+    its depth: a plain sum of the same terms is the defect this case was written for."""
+    frames = (motion.Picture(4, 2, bytes(24), 30), motion.Picture(4, 2, bytes(24), 70),
+              motion.Picture(4, 2, bytes(24), 50))
+    argv = d.frames_argv(frames, tmp_path / "s.wav", tmp_path / "work",
+                         tmp_path / "m.webm", "ffmpeg")
+    assert argv[argv.index("-vf") + 1] == (
+        "settb=tb=1/1000,setpts='(gte(N,1)*30+gte(N,2)*70)+gte(N,3)*50'"), \
+        "the terms are not grouped, so a hundred of them would nest a hundred deep"

@@ -32,6 +32,12 @@ class MapWriteFields(TypedDict, total=False):
     size: Annotated[list[Any], When("`add`")]
 
 
+class CaptureStartedFields(TypedDict, total=False):
+    """What `debug` adds when its command started or stopped a capture."""
+
+    captures: Annotated[list[Any], When("when the debugger's own line names the file")]
+
+
 class LogWaitFields(TypedDict, total=False):
     """`log_wait`'s fields on both servers."""
 

@@ -21,7 +21,9 @@ last step made it, so no emulator outlives it.
 
 `--update-readme` rewrites the README blocks, the capture, the loop and the `Demo.front` flow
 only after a run whose every step was OK. The capture is committed as `screen.png` shown at 4:3
-and cut as the loop is, which `stale` holds it to (`motion.shows_capture`).
+and cut as the loop is, which `stale` holds it to (`motion.shows_capture`). A demo that names its
+sound, as the step whose reply carries it (`sound`) or as the file the run writes it to
+(`sound_path`), gets `loop.webm` too: the loop's cuts and that WAV, one VP9 and Opus movie.
 
 The steps that carry an `ask` are the demo's examples, each in the one shape `example` renders:
 they are the README block, and the `Demo.front` flow without their whole replies. The whole
@@ -62,6 +64,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -82,6 +85,11 @@ VOLATILE_MARK = "<volatile>"
 
 MOTION_BEGIN = "<!-- demo-motion:begin -->"
 MOTION_END = "<!-- demo-motion:end -->"
+#: The movie a demo that names its sound is written as beside its loop: the loop's cuts and the
+#: sound of the same run, VP9 and Opus.
+MOVIE_NAME = "loop.webm"
+MOVIE_CRF = "32"
+MOVIE_AUDIO_BITRATE = "96k"
 #: The heading level of a step to try on a demo's own page, and in a README's example calls.
 TRY_LEVEL, FLOW_LEVEL = 3, 4
 HOST_MARK = "<host>"
@@ -284,8 +292,11 @@ class Demo:
     `run.dir`. `precheck` answers why the demo cannot run, or empty. `host_args` maps argument
     keys that are the host's own to their reasons. `verdict` words the last line. `moments` are
     what the loop shows, `alt` says what moves in it, and `video` is the folder a session that
-    records itself writes its video in. `decorator`, when given, draws over the loop's cuts from
-    the run's timeline; a demo without one builds its loop as the recordings are."""
+    records itself writes its video in. `sound` names the step whose reply carries the loop's
+    WAV, and `sound_path` names it when no step's reply does (a capture the run took itself);
+    with either, `--update-readme` writes the loop's cuts and that sound as `MOVIE_NAME` beside
+    the webp. `decorator`, when given, draws over the loop's cuts from the run's timeline; a demo
+    without one builds its loop as the recordings are."""
 
     name: str
     root: Path
@@ -305,6 +316,14 @@ class Demo:
     video: Callable[[Run], Path] | None = None
     lead: Lead | None = None
     decorator: Decoration | None = None
+    #: The step whose reply names the WAV the loop's sound is.
+    sound: str = ""
+    #: Where the run writes the loop's WAV, when no step's reply names it.
+    sound_path: Callable[[Run], Path] | None = None
+    #: The most frames a second the loop keeps, and the size it is written at. Left out, the
+    #: loop is `motion.RATE_MAX` and the sharp fit within `motion.FIT`.
+    rate: int | None = None
+    canvas: tuple[int, int] | None = None
 
 
 def flow_begin(name: str) -> str:
@@ -739,6 +758,12 @@ def declared(demo: Demo) -> None:
     if twice := sorted({name for name in names if names.count(name) > 1}):
         raise ValueError(f"the demo {demo.name} names {twice} more than once: a step's reply is "
                          "kept under its name, and a moment is found by it")
+    if demo.sound and demo.sound not in names:
+        raise ValueError(f"the demo {demo.name} names {demo.sound!r} as its sound, which is no "
+                         "step of it")
+    if (demo.sound or demo.sound_path is not None) and not demo.moments:
+        raise ValueError(f"the demo {demo.name} names a sound and no moment, so it has no loop "
+                         "to write a movie of")
     _moments_declared(demo)
     _lead_declared(demo)
     if demo.front is not None and not any(step.ask for step in demo.steps):
@@ -1225,6 +1250,120 @@ def _no_readme(demo: Demo) -> Invalid:
     return Invalid(f"the demo {demo.name} has no README block to update")
 
 
+def movie_argv(cuts: Sequence[motion.Cut], sound: Path, box: motion.Box,
+               dest: Path, ffmpeg: str, offset: float = 0.0) -> list[str]:
+    """The ffmpeg call that writes `cuts` as one movie of the loop's picture with `sound`: each
+    frame cropped to `box` and scaled to the size the loop shows it at. A loop cut from later in
+    its recording, `offset` seconds in, takes the sound from there."""
+    columns, rows = box.display(motion.factor(box))
+    size = (len(columns), len(rows))
+    sources: list[Path] = []
+    chains: list[str] = []
+    for n, cut in enumerate(cuts):
+        if cut.source not in sources:
+            sources.append(cut.source)
+        at = sources.index(cut.source)
+        chains.append(f"[{at}:v]trim=start_frame={cut.first}:end_frame={cut.first + cut.frames}"
+                      f",setpts=PTS-STARTPTS[v{n}]")
+    joined = "".join(f"[v{n}]" for n in range(len(cuts)))
+    graph = ";".join([*chains, f"{joined}concat=n={len(cuts)}:v=1:a=0[vc]",
+                      f"[vc]crop={box.width}:{box.height}:{box.x}:{box.y},"
+                      f"scale={size[0]}:{size[1]}:flags=neighbor,setsar=1[v]"])
+    return [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+            *[part for source in sources for part in ("-i", str(source))],
+            "-i", str(sound), "-filter_complex", graph, "-map", "[v]",
+            "-map", f"{len(sources)}:a",
+            *(["-af", f"atrim=start={offset:.6f},asetpts=PTS-STARTPTS"] if offset else []),
+            "-pix_fmt", "yuv420p",
+            "-c:v", "libvpx-vp9", "-crf", MOVIE_CRF, "-b:v", "0", "-row-mt", "1",
+            "-c:a", "libopus", "-b:a", MOVIE_AUDIO_BITRATE, "-shortest", str(dest)]
+
+
+def _balanced(terms: Sequence[str]) -> str:
+    """The terms added in a balanced tree: ffmpeg's expression parser recurses once per level of
+    nesting and gives up on a long chain, so a hundred terms nest about seven levels deep instead
+    of a hundred. Addition is associative and every term is a whole number of milliseconds, so
+    each frame starts where the plain sum put it."""
+    level = list(terms)
+    while len(level) > 2:
+        pairs = [f"({a}+{b})" for a, b in zip(level[::2], level[1::2], strict=False)]
+        if len(level) % 2:
+            pairs.append(level[-1])
+        level = pairs
+    return "+".join(level)
+
+
+def frames_argv(frames: Sequence[motion.Picture], sound: Path, work: Path, dest: Path,
+                ffmpeg: str, offset: float = 0.0) -> list[str]:
+    """The ffmpeg call that writes `frames`, each lasting its own milliseconds, with `sound`: the
+    picture the loop shows, as VP9 and Opus.
+
+    The frames go to `work` as PPMs beside a concat list; `setpts` starts each one where the loop's
+    durations put it, added as a balanced tree, and a repeated last frame holds it until the sound
+    ends.
+    """
+    work.mkdir(parents=True, exist_ok=True)
+    for old in work.glob("frame-*.ppm"):
+        old.unlink()
+    lines, starts, at = [], [], 0
+    for n, picture in enumerate(frames):
+        work.joinpath(f"frame-{n:05d}.ppm").write_bytes(motion.ppm(picture))
+        lines.append(f"file 'frame-{n:05d}.ppm'")
+        starts.append(at)
+        at += picture.ms
+    lines.append(f"file 'frame-{len(frames) - 1:05d}.ppm'")
+    starts.append(at)
+    listing = work / "frames.txt"
+    listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    shift = _balanced([f"gte(N,{n})*{starts[n] - starts[n - 1]}"
+                       for n in range(1, len(starts))])
+    return [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+            "-r", "1000", "-f", "concat", "-safe", "0", "-i", str(listing),
+            "-i", str(sound),
+            "-vf", f"settb=tb=1/1000,setpts='{shift}'",
+            "-map", "0:v", "-map", "1:a",
+            *(["-af", f"atrim=start={offset:.6f},asetpts=PTS-STARTPTS"] if offset else []),
+            "-fps_mode", "vfr", "-pix_fmt", "yuv420p",
+            "-enc_time_base", "1/1000",
+            "-c:v", "libvpx-vp9", "-crf", MOVIE_CRF, "-b:v", "0", "-row-mt", "1",
+            "-c:a", "libopus", "-b:a", MOVIE_AUDIO_BITRATE, "-shortest", str(dest)]
+
+
+def _movie_from(demo: Demo, run: Run, readme: Path, shown: Sequence[motion.Cut],
+                built: motion.Built) -> tuple[Path, bytes]:
+    """The loop's cuts and its sound as one movie, from the sound step's reply or the demo's
+    `sound_path`, built in the run's directory. A loop a decorator drew is written from its own
+    frames, so the movie carries the same picture."""
+    if demo.sound:
+        reply = run.replies.get(demo.sound)
+        named = reply.get("path") if reply is not None else None
+        if not isinstance(named, str) or not Path(named).is_file():
+            raise Invalid(f"the step {demo.sound!r} names no sound file, so {MOVIE_NAME} cannot "
+                          "be written")
+        sound = Path(named)
+    elif demo.sound_path is not None:
+        sound = demo.sound_path(run)
+        if not sound.is_file():
+            raise Invalid(f"`sound_path` names {sound}, which this run did not write, so "
+                          f"{MOVIE_NAME} cannot be written")
+    else:
+        raise Invalid(f"the demo {demo.name} names neither `sound` nor `sound_path`, so "
+                      f"{MOVIE_NAME} cannot be written")
+    ffmpeg = motion.programs()["ffmpeg"]
+    offset = float(motion.offset_of(shown[0])) if shown and shown[0].first else 0.0
+    scratch = run.dir / MOVIE_NAME
+    scratch.unlink(missing_ok=True)
+    if built.frames:
+        argv = frames_argv(built.frames, sound, run.dir / "movie", scratch, ffmpeg, offset)
+    else:
+        argv = movie_argv(shown, sound, built.kept, scratch, ffmpeg, offset)
+    result = subprocess.run(argv, capture_output=True, text=True)
+    if result.returncode != 0 or not scratch.is_file():
+        raise Invalid(f"ffmpeg could not write {MOVIE_NAME}: "
+                      f"{result.stderr.strip()[-300:] or 'no file was written'}")
+    return readme.with_name(MOVIE_NAME), scratch.read_bytes()
+
+
 def _update_readmes(demo: Demo, run: Run, readme: Path, capture: Path, files: Beside,
                     shown: Sequence[motion.Cut]) -> None:
     """Rewrite the README blocks, whole run, picture, loop and flow; every text and the loop are
@@ -1253,7 +1392,11 @@ def _update_readmes(demo: Demo, run: Run, readme: Path, capture: Path, files: Be
     if shown:
         draw = () if demo.decorator is None else (
             demo.decorator(demo, run, timeline.loads(files.timeline.read_text(encoding="utf-8"))),)
-        built = motion.build(shown, run.dir / "loop", *draw)
+        built = motion.build(shown, run.dir / "loop", *draw,
+                             rate=demo.rate or motion.RATE_MAX, canvas=demo.canvas)
+    movie = None
+    if built is not None and (demo.sound or demo.sound_path is not None):
+        movie = _movie_from(demo, run, readme, shown, built)
     picture = capture.read_bytes()
     picture = motion.still(picture, built.kept if built is not None else motion.whole(picture))
     readme.with_name("screen.png").write_bytes(picture)
@@ -1269,3 +1412,7 @@ def _update_readmes(demo: Demo, run: Run, readme: Path, capture: Path, files: Be
         print(f"README: {loop} rewritten: {len(built.data)} bytes, "
               f"{'lossless' if built.lossless else 'lossy'}, "
               f"{sum(built.cut_ms) / 1000:g} s in {prose.counted(len(shown), 'moment')}")
+    if movie is not None:
+        dest, data = movie
+        fresh.replace(dest, data, "the demo's loop with its sound")
+        print(f"README: {dest} rewritten: {len(data)} bytes")

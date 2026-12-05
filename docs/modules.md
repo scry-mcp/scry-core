@@ -93,6 +93,7 @@ are in the groups the [README](../README.md#what-the-package-holds) names.
 | `scry_core.scan_vocabulary` | The words of a value scan: cell widths, comparisons, and the most hits one call lists. |
 | `scry_core.avi` | An AVI's header: its frame size and how many frames it holds, finished or still being written. |
 | `scry_core.wav` | What a recording says, measured from its WAV: whether it sounded, how loud, and how close two recordings are. |
+| `scry_core.capture_commands` | The debugger commands that start or stop a capture, and the file each one names. |
 | `scry_core.goldens` | Files compared with reference digests written by `shasum -a 256`. |
 | `scry_core.media_tools` | The tools that read media files and no emulator, registered by each server. |
 

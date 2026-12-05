@@ -47,6 +47,21 @@ def test_frames_are_dropped_to_stay_within_thirty_a_second(per_second: Fraction,
     assert motion.step_of(per_second) == step
 
 
+@pytest.mark.parametrize(("per_second", "rate", "step"), [
+    (Fraction(60), 20, 3), (Fraction(60), 15, 4), (Fraction(70086304, 1000000), 20, 4),
+    (Fraction(60), 60, 1),
+])
+def test_frames_are_dropped_to_a_named_rate(per_second: Fraction, rate: int,
+                                            step: int) -> None:
+    """A loop may keep fewer frames a second than the default: an eight-second cut of a 60 Hz
+    recording keeps every third frame, and the cut still lasts its own two seconds."""
+    assert motion.step_of(per_second, rate) == step
+
+
+def test_a_cut_is_planned_at_the_rate_the_loop_asks_for() -> None:
+    assert motion.planned([motion.Cut(FIXTURE, 0, 120)], 20)[0][2] == 3
+
+
 def test_the_kept_frames_last_as_long_as_the_cut_to_the_millisecond() -> None:
     lasting = motion.durations(72, Fraction(60), 2)
     assert len(lasting) == 36 and sum(lasting) == 1200 and set(lasting) == {33, 34}, lasting
@@ -303,6 +318,16 @@ def test_a_loop_is_built_from_cuts_of_a_real_recording(tmp_path: Path) -> None:
         lasting = [int(line.split()[6]) for line in info.splitlines() if line.strip()[:1].isdigit()
                    and ":" in line.split()[0]]
         assert sum(lasting) == 3900, info
+
+
+@needs_programs
+def test_a_loop_written_to_a_canvas_is_that_size(tmp_path: Path) -> None:
+    """A canvas names the size the loop is written at: the recording's whole 8 x 8 frames are
+    resampled to it, and the box says nothing was cut."""
+    built = motion.build([motion.Cut(FIXTURE, 0, 120)], tmp_path, canvas=(16, 12))
+    assert built.kept == motion.Box(0, 0, 8, 8, (8, 8)), "a canvas keeps the whole frame"
+    assert {(p.width, p.height) for p in built.frames} == {(16, 12)}
+    assert built.cut_ms == (2000,)
 
 
 @needs_programs

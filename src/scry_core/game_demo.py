@@ -1,10 +1,8 @@
 """One game's demo, written once and run on both servers: the proof that they answer one surface.
 
-A game on both platforms shares its source, so its symbols, screens and variables. Its script
-(`scry_core.games.<game>`) is built against a `Binding`, which holds ONLY what a platform cannot
-do the same way; anything else a script needs from one platform is an incoherence between the
-servers, never a second branch in the script. Time is milliseconds, never frames: the two screens
-refresh at different rates.
+A script (`scry_core.games.<game>`) is built against a `Binding`, which holds only what a platform
+cannot do the same way; anything else is an incoherence between the servers, never a branch in the
+script. Time is milliseconds, never frames: the two screens refresh at different rates.
 """
 
 from __future__ import annotations
@@ -31,11 +29,9 @@ class Press:
 @dataclass(frozen=True)
 class Binding:
     """What one platform answers for a script: `boot` leaves the machine stopped with the game's
-    symbols loaded, `inputs` fires each of the game's actions, `rate_hz` is the screen's refresh,
-    `sound` the recording the script's sound is held to, `map` the game's screen map in the
-    checkout the run reads, `volatile` what its input replies vary in between two honest runs,
-    `held` the actions fired as a key left down and its release where a tap outlasts what it
-    sets off."""
+    symbols loaded, `inputs` fires each action, `rate_hz` is the screen's refresh, `sound` the
+    recording the sound is held to, `map` the screen map, `volatile` what an input reply varies in
+    between two honest runs, `held` the actions fired as a held key."""
 
     platform: str
     boot: Sequence[Step]
@@ -45,13 +41,24 @@ class Binding:
     map: Callable[[Run], Path]
     volatile: Mapping[str, str] = field(default_factory=dict)
     held: Mapping[str, tuple[Press, Press]] = field(default_factory=dict)
+    #: The most bytes one memory read answers on this platform; a longer range is dumped to a
+    #: file instead, because a read's length is the server's own bound.
+    read_max: int = 1024
+    #: The milliseconds between two presses the game must tell apart, in its own ticks rather
+    #: than in the screen's frames.
+    step_wait_ms: int = 100
+    #: The milliseconds a shot is given to travel the well and reach its block.
+    shot_wait_ms: int = 320
+    #: The steps that fire several actions' keys together; a platform that presses one field at a
+    #: time serialises the two players, and each has its own key.
+    together: Callable[[Sequence[str], int], list[dict[str, Any]]] | None = None
 
     def frames(self, milliseconds: int) -> int:
-        """`milliseconds` of emulated time as whole frames of this screen, rounded up."""
+        """`milliseconds` as whole frames of this screen, rounded up."""
         return -(-milliseconds * round(self.rate_hz * 1000) // 1_000_000)
 
     def press(self, name: str, action: str, check: Callable[[Reply, Run], str]) -> Step:
-        """A step firing `action`, refused when the script is built if this platform lacks it."""
+        """A step firing `action`; refused at build time if this platform lacks it."""
         if action not in self.inputs:
             raise KeyError(f"{self.platform} binds no {action!r}; it binds {sorted(self.inputs)}")
         bound = self.inputs[action]
@@ -94,7 +101,7 @@ def found(screen: str) -> Callable[[Reply, Run], str]:
 
 
 def arrived(ref: str) -> Callable[[Reply, Run], str]:
-    """`run_to`'s check: it stopped at `ref`, the control having counted on the way."""
+    """`run_to`'s check: it stopped at `ref`, the control having counted."""
     def check(reply: Reply, run: Run) -> str:
         expect(reply["verdict"] == "TARGET", f"run_to {ref}: verdict {reply['verdict']}")
         expect(reply["control_hits"] > 0, f"run_to {ref}: the control never fired")
@@ -110,7 +117,7 @@ def elapsed(what: str) -> Callable[[Reply, Run], str]:
 
 
 def map_load(name: str, at: Callable[[Run], Path]) -> Step:
-    """The game's map, loaded from a copy in the run: the transcript names no install path."""
+    """The game's map, copied into the run: the transcript names no install path."""
     def args(run: Run) -> dict[str, Any]:
         shared = at(run)
         copy = run.dir / shared.name
@@ -146,7 +153,7 @@ def exact(reference: Path) -> Callable[[Reply, Run], str]:
 
 
 def sound(binding: Binding, milliseconds: int, wav: str) -> list[Step]:
-    """Record `milliseconds` into the run's `wav`, then hold it to the binding's reference."""
+    """Record `milliseconds` into the run's `wav`, then hold it to the reference."""
     run_path: Callable[[Run], Path] = lambda run: run.dir / wav  # noqa: E731
     in_run = {"path": "the run's own directory"}
 

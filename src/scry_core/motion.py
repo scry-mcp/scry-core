@@ -6,15 +6,18 @@ each cut lasts. ffmpeg decodes the frames and libwebp's `img2webp` assembles the
 ffmpeg build may carry no WebP encoder; without either program `programs` refuses by name.
 
 Nothing is staged: a cut is frames of the recording as they were written. Frames are dropped to
-stay within `RATE_MAX` a second and each kept one lasts as long as those it stands for, so the
-picture runs at the machine's speed; a capture the emulator doubled is halved back to the
-machine's own pixels; equal frames in a row become one that lasts as long as all of them. Rows
-and columns at the edges that are one colour, the same in every frame, are cut (a game's verb
-area left empty in a cutscene), so what moves fills the width; `still` cuts the demo's picture
-the same way. The frames are then written scaled up a whole number of times, each pixel a sharp
-block, as far as `FIT` holds them: a README cannot ask its reader's browser for sharp pixels, so
-the file has them. Loop and still are shown at the game's display aspect (`aspect`), 4:3, from
-the one function `Box.display`, so no page has to stretch a picture and none squashes it.
+the rate the loop asks for, `RATE_MAX` a second when it names none, and each kept one lasts as
+long as those it stands for, so the picture runs at the machine's speed; a capture the emulator
+doubled is halved back to the machine's own pixels; equal frames in a row become one that lasts
+as long as all of them. Rows and columns at the edges that are one colour, the same in every
+frame, are cut (a game's verb area left empty in a cutscene), so what moves fills the width;
+`still` cuts the demo's picture the same way. The frames are then written scaled up a whole
+number of times, each pixel a sharp block, as far as `FIT` holds them: a README cannot ask its
+reader's browser for sharp pixels, so the file has them. A loop that names a canvas is written
+at that size instead, its whole frame resampled to it, because the size is the author's and
+there is nothing left for the edge cut to fill. Loop and still are shown at the game's display
+aspect (`aspect`), 4:3, from the one function `Box.display`, so no page has to stretch a picture
+and none squashes it.
 
 Refused, as `Invalid`: more than `CUTS_MAX` cuts, one outside `CUT_SECONDS`, more than
 `LOOP_SECONDS` in all, a cut past the end of its recording, a recording that does not read as an
@@ -44,7 +47,9 @@ LOOP_SECONDS = 16.0
 #: Half a frame of slack at any rate a recording has, so `4 s` of 70.09 Hz is not refused.
 SLACK_SECONDS = 0.02
 RATE_MAX = 30
-BUDGET_BYTES = 400_000
+#: The loop's ceiling in bytes, set for the film a demo needs: a clip cut short to save bytes
+#: spoils the demo it exists for, so the ceiling moves rather than the film.
+BUDGET_BYTES = 680_000
 #: The width and height a loop's frames are scaled up towards and never past, shown at 4:3.
 FIT = (960, 720)
 LOSSY_QUALITY = 80
@@ -91,6 +96,9 @@ class Built:
     cut_ms: tuple[int, ...]
     lossless: bool
     kept: Box
+    #: The frames as the loop writes them, which the movie beside it plays: empty when the loop
+    #: is the sharp path's, which the movie rebuilds from the cuts.
+    frames: tuple[Picture, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -138,9 +146,15 @@ def facts(source: Path) -> tuple[int, Fraction]:
     return avi.count(data), per_second
 
 
-def step_of(per_second: Fraction) -> int:
-    """Every how many frames one is kept, so no more than `RATE_MAX` a second play."""
-    return max(1, math.ceil(per_second / RATE_MAX))
+def offset_of(cut: Cut) -> Fraction:
+    """The seconds into `cut`'s recording where its first frame is."""
+    _, per_second = facts(cut.source)
+    return Fraction(cut.first) / per_second
+
+
+def step_of(per_second: Fraction, rate: int = RATE_MAX) -> int:
+    """Every how many frames one is kept, so no more than `rate` a second play."""
+    return max(1, math.ceil(per_second / rate))
 
 
 def durations(frames: int, per_second: Fraction, step: int) -> list[int]:
@@ -149,7 +163,7 @@ def durations(frames: int, per_second: Fraction, step: int) -> list[int]:
     return [b - a for a, b in zip(edges, edges[1:], strict=False)]
 
 
-def planned(cuts: Sequence[Cut]) -> list[tuple[Cut, Fraction, int]]:
+def planned(cuts: Sequence[Cut], rate: int = RATE_MAX) -> list[tuple[Cut, Fraction, int]]:
     """Each cut with its recording's rate and the step its frames are kept at; `Invalid` when
     the cuts break a limit of the loop."""
     if not 1 <= len(cuts) <= CUTS_MAX:
@@ -166,7 +180,7 @@ def planned(cuts: Sequence[Cut]) -> list[tuple[Cut, Fraction, int]]:
                           f"{float(per_second):.2f} a second), and a moment lasts "
                           f"{CUT_SECONDS[0]:g} to {CUT_SECONDS[1]:g} s")
         total += seconds
-        plan.append((cut, per_second, step_of(per_second)))
+        plan.append((cut, per_second, step_of(per_second, rate)))
     if total > LOOP_SECONDS + SLACK_SECONDS:
         raise Invalid(f"the moments last {total:.2f} s together, and a loop lasts at most "
                       f"{LOOP_SECONDS:g} s: show less")
@@ -208,11 +222,11 @@ def halved(picture: Picture) -> Picture:
     return Picture(w // 2, h // 2, b"".join(lines), picture.ms)
 
 
-def factor(box: Box) -> int:
-    """The whole number of times the box's frames, shown at 4:3, scale up within `FIT`, or 1."""
+def factor(box: Box, canvas: tuple[int, int] = FIT) -> int:
+    """The whole number of times the box's frames, shown at 4:3, scale up within `canvas`, or 1."""
     across, down = aspect.scale(*box.whole)
-    return max(1, min(math.floor(FIT[0] / (box.width * across)),
-                      math.floor(FIT[1] / (box.height * down))))
+    return max(1, min(math.floor(canvas[0] / (box.width * across)),
+                      math.floor(canvas[1] / (box.height * down))))
 
 
 def displayed(picture: Picture, times: int, columns: Sequence[int],
@@ -375,6 +389,29 @@ def _frames(ffmpeg: str, cut: Cut, per_second: Fraction, step: int, work: Path) 
             zip(files, lasting, strict=True)]
 
 
+def _fitted(ffmpeg: str, pictures: Sequence[Picture], canvas: tuple[int, int],
+            work: Path) -> list[Picture]:
+    """`pictures` resampled to `canvas` by ffmpeg, each keeping its milliseconds."""
+    work.mkdir(parents=True, exist_ok=True)
+    for old in work.glob("*.ppm"):
+        old.unlink()
+    for n, picture in enumerate(pictures, start=1):
+        (work / f"{n:05d}.ppm").write_bytes(ppm(picture))
+    done = subprocess.run([ffmpeg, "-v", "error", "-start_number", "1",
+                           "-i", str(work / "%05d.ppm"),
+                           "-vf", f"scale={canvas[0]}:{canvas[1]}:flags=bilinear",
+                           "-pix_fmt", "rgb24", str(work / "fit-%05d.ppm")],
+                          capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise Invalid(f"ffmpeg refused to fit the loop to {canvas[0]}x{canvas[1]} "
+                      f"(exit {done.returncode}): {_said(done)}")
+    files = sorted(work.glob("fit-*.ppm"))
+    if len(files) != len(pictures):
+        raise Invalid(f"ffmpeg fitted {len(files)} frames where the loop has {len(pictures)}")
+    return [Picture(*read_ppm(file.read_bytes()), picture.ms)
+            for file, picture in zip(files, pictures, strict=True)]
+
+
 def _assembled(img2webp: str, pictures: Sequence[Picture], work: Path, lossless: bool,
                times: int, shape: tuple[list[int], list[int]]) -> bytes:
     """`pictures`, each scaled up `times` and shown in the `shape` of `Box.display`, as one
@@ -394,10 +431,16 @@ def _assembled(img2webp: str, pictures: Sequence[Picture], work: Path, lossless:
     return out.read_bytes()
 
 
-def build(cuts: Sequence[Cut], work: Path, decorate: Decorator | None = None) -> Built:
+def build(cuts: Sequence[Cut], work: Path, decorate: Decorator | None = None, *,
+          rate: int = RATE_MAX, canvas: tuple[int, int] | None = None) -> Built:
     """The loop of `cuts`, made in `work`: lossless where it fits `BUDGET_BYTES`, else lossy,
-    else `Invalid` naming its bytes. `decorate` draws over each cut once it is shown at 4:3."""
-    plan = planned(cuts)
+    else `Invalid` naming its bytes. `decorate` draws over each cut once it is shown at 4:3.
+
+    `rate` caps the frames kept a second. `canvas`, when given, is the size the loop is written
+    at: the recording's whole frame is resampled to it, because the size is the author's and
+    there is nothing left for the edge cut to fill; without one the frames are cut and scaled up
+    a whole number of times within `FIT`."""
+    plan = planned(cuts, rate)
     found = programs()
     per_cut = [_frames(found["ffmpeg"], cut, per_second, step, work / f"cut-{n}")
                for n, (cut, per_second, step) in enumerate(plan, start=1)]
@@ -409,26 +452,43 @@ def build(cuts: Sequence[Cut], work: Path, decorate: Decorator | None = None) ->
                                                             pictures[0].height)}:
         raise Invalid(f"the moments are not one size: {pictures[0].width}x{pictures[0].height} "
                       f"and {sorted(sizes)}; a loop shows one video mode")
-    box = kept(merged(pictures))
-    times = factor(box)
-    shape = box.display(times)
-    if decorate is None:
-        pictures = merged([cropped(picture, box) for picture in pictures])
+    if canvas is None:
+        box = kept(merged(pictures))
+        times = factor(box)
+        shape = box.display(times)
+        if decorate is None:
+            pictures = merged([cropped(picture, box) for picture in pictures])
+        else:
+            drawn, at = [], 0
+            for n, ((cut, per_second, step), group) in enumerate(zip(plan, per_cut,
+                                                                     strict=True)):
+                shown = [displayed(cropped(picture, box), times, *shape)
+                         for picture in pictures[at:at + len(group)]]
+                at += len(group)
+                drawn += decorate(n, range(cut.first, cut.first + cut.frames, step), shown,
+                                  per_second, box)
+            pictures = merged(drawn)
+            times, shape = 1, (list(range(pictures[0].width)),
+                               list(range(pictures[0].height)))
     else:
-        drawn, at = [], 0
+        width, height = pictures[0].width, pictures[0].height
+        box = Box(0, 0, width, height, (width, height))
+        fitted, at = _fitted(found["ffmpeg"], pictures, canvas, work / "canvas"), 0
+        drawn = []
         for n, ((cut, per_second, step), group) in enumerate(zip(plan, per_cut, strict=True)):
-            shown = [displayed(cropped(picture, box), times, *shape)
-                     for picture in pictures[at:at + len(group)]]
+            shown = fitted[at:at + len(group)]
             at += len(group)
-            drawn += decorate(n, range(cut.first, cut.first + cut.frames, step), shown,
-                              per_second, box)
+            drawn += (shown if decorate is None else
+                      decorate(n, range(cut.first, cut.first + cut.frames, step), shown,
+                               per_second, box))
         pictures = merged(drawn)
-        times, shape = 1, (list(range(pictures[0].width)), list(range(pictures[0].height)))
+        times, shape = 1, (list(range(canvas[0])), list(range(canvas[1])))
+    drawn_frames = () if decorate is None and canvas is None else tuple(pictures)
     weighed = []
     for lossless in (True, False):
         data = _assembled(found["img2webp"], pictures, work / "webp", lossless, times, shape)
         if len(data) <= BUDGET_BYTES:
-            return Built(data, cut_ms, lossless, box)
+            return Built(data, cut_ms, lossless, box, drawn_frames)
         weighed.append(f"{len(data)} bytes {'lossless' if lossless else 'lossy'}")
     raise Invalid(f"the loop is {' and '.join(weighed)}, past the {BUDGET_BYTES}-byte budget: "
                   "show less")
