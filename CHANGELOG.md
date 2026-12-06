@@ -2,6 +2,12 @@
 
 What a server author notices. A client's view of each server is in that server's own changelog.
 
+## Unreleased
+
+- `original.mkv` is written for a recording whose frame rate is a fraction VP9 refuses as a
+  time base, such as the 59.18 Hz MAME reports for Gridlee: its frames are stamped to the
+  millisecond, as Matroska does anyway.
+
 ## 0.130.0
 
 - A demo with no sound writes `original.mkv` too: the loop's cuts at the recording's own size,

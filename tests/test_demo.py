@@ -1318,6 +1318,33 @@ def _banded(tmp_path: Path) -> Path:
 
 
 @needs_loop_programs
+def test_the_original_of_a_recording_at_an_awkward_rate_is_written(tmp_path: Path) -> None:
+    """MAME's rate for a screen can be a fraction whose denominator VP9's time base refuses; the
+    original is still written, with every frame of the cuts."""
+    source = tmp_path / "awkward.avi"
+    made = subprocess.run(
+        [motion.programs()["ffmpeg"], "-v", "error", "-y", "-f", "lavfi", "-i",
+         "color=c=red:s=64x48:r=30:d=4", "-c:v", "ffv1", str(source)],
+        capture_output=True, text=True, check=False)
+    assert made.returncode == 0, made.stderr
+    raw = bytearray(source.read_bytes())
+    stream = raw.index(b"strh") + 8
+    assert raw[stream:stream + 4] == b"vids"
+    raw[stream + 20:stream + 28] = (18141941).to_bytes(4, "little") + \
+        (1073741820).to_bytes(4, "little")
+    source.write_bytes(raw)
+    cut = motion.Cut(source, 0, 100)
+    built = motion.build((cut,), tmp_path / "loop")
+    demo = _moment_demo(tmp_path)
+    run = d.Run(dir=tmp_path / "out")
+    run.dir.mkdir()
+    (_dest, data), = d._movies_from(demo, run, _folder(demo), (cut,), built)
+    original = tmp_path / d.ORIGINAL_NAME
+    original.write_bytes(data)
+    assert len(_decoded(original, tmp_path / "awkward-frames")) == 100
+
+
+@needs_loop_programs
 def test_the_movie_shows_the_loops_crop_and_not_the_whole_recording(tmp_path: Path) -> None:
     """The movie is the loop's picture: the recording cropped to the box and scaled as the webp
     is, so a demo whose box is a sub-rectangle does not show the whole frame stretched."""

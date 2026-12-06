@@ -941,6 +941,7 @@ def original_argv(cuts: Sequence[motion.Cut], sound: Path | None, dest: Path, ff
             *([] if sound is None else ["-i", str(sound)]),
             "-filter_complex", ";".join([*chains, "[vc]null[v]"]), "-map", "[v]", *heard,
             "-pix_fmt", "gbrp", "-c:v", "libvpx-vp9", "-lossless", "1", "-row-mt", "1",
+            "-enc_time_base:v", "1:1000",  # VP9 refuses a time base as fine as MAME's rates
             *([] if sound is None else ["-c:a", "flac", "-shortest"]), str(dest)]
 
 
