@@ -226,10 +226,6 @@ def test_a_capture_with_no_loop_is_shown_whole_and_a_wider_one_is_widened() -> N
     wide = png.encode(png.Raster(4, 5, bytes(range(60))))
     shown = png.decode(motion.still(wide, motion.whole(wide)))
     assert (shown.width, shown.height) == (7, 5), "a portrait frame grows wider, never shorter"
-    assert motion.shows_capture(wide, png.encode(shown))
-    assert not motion.shows_capture(wide, wide), "the capture as it was is not what is shown"
-    assert not motion.shows_capture(wide, b"not a picture")
-    assert not motion.shows_capture(b"not a picture", wide)
 
 
 def test_equal_frames_in_a_row_become_one_that_lasts_as_long() -> None:
@@ -287,8 +283,6 @@ def test_moments_that_last_more_than_the_loop_together_are_invalid(
     with pytest.raises(Invalid, match=r"the moments last 4.50 s together, and a loop lasts at "
                                       r"most 3 s: show less"):
         motion.planned([motion.Cut(FIXTURE, 0, 90)] * 3)
-    assert motion.lasting([motion.Cut(FIXTURE, 0, 90), motion.Cut(FIXTURE, 12, 90)]) == (1500,
-                                                                                        1500)
 
 
 def test_a_recording_that_is_no_avi_is_invalid(tmp_path: Path) -> None:

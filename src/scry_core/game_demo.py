@@ -1,8 +1,8 @@
-"""One game's demo, written once and run on both servers: the proof that they answer one surface.
+"""One game's demo, written once and run on both servers.
 
-A script (`scry_core.games.<game>`) is built against a `Binding`, which holds only what a platform
-cannot do the same way; anything else is an incoherence between the servers, never a branch in the
-script. Time is milliseconds, never frames: the two screens refresh at different rates.
+A script (`scry_core.games.<game>`) is built against a `Binding`, which holds only what a
+platform cannot do the same way. Time is milliseconds, never frames: screens refresh at
+different rates.
 """
 
 from __future__ import annotations
@@ -28,10 +28,10 @@ class Press:
 
 @dataclass(frozen=True)
 class Binding:
-    """What one platform answers for a script: `boot` leaves the machine stopped with the game's
+    """What one platform answers for a script: `boot` leaves the machine stopped with the
     symbols loaded, `inputs` fires each action, `rate_hz` is the screen's refresh, `sound` the
-    recording the sound is held to, `map` the screen map, `volatile` what an input reply varies in
-    between two honest runs, `held` the actions fired as a held key."""
+    reference recording, `map` the screen map, `volatile` what an input reply varies
+    in, `held` the actions fired as a held key."""
 
     platform: str
     boot: Sequence[Step]
@@ -167,10 +167,4 @@ def sound(binding: Binding, milliseconds: int, wav: str) -> list[Step]:
     return [Step("record", "audio_record", record, recorded(binding, milliseconds),
                  volatile=in_run),
             Step("heard", "audio_compare", measure, heard, volatile=in_run),
-            Step("exact", "audio_compare", diff, exact(binding.sound),
-                 title="Compare a recording with its reference",
-                 ask=("Compare the music you just recorded with the reference recording, sample "
-                      "by sample."),
-                 shown=("summary", "exact"),
-                 reads=("`exact` is true only when every sample is equal, so a changed sound, a "
-                        "different mixer or a late start fails the run."))]
+            Step("exact", "audio_compare", diff, exact(binding.sound))]

@@ -84,9 +84,6 @@ def test_the_script_films_three_moments_each_right_after_the_step_that_acts_it()
         acted, film = steps[names.index(moment.after)], steps[names.index(moment.until)]
         assert names.index(moment.until) - names.index(moment.after) == 1
         assert acted.tool == "perform" and film.tool == "record", (acted, film)
-        assert moment.caption, "a moment's sentence says what the loop shows"
-    assert len({m.caption for m in moments}) == len(moments), \
-        "each moment says what its own stretch of the run shows"
     assert names.index("play 2: film") > names.index("exact"), \
         "a recording before the sound moves the instant it is compared from"
 
@@ -540,7 +537,6 @@ def test_the_film_s_moments_are_four_windows_of_the_one_recording() -> None:
                                          2 * lineup.FILM_MOMENT_FRAMES,
                                          3 * lineup.FILM_MOMENT_FRAMES]
     assert {m.frames for m in moments} == {lineup.FILM_MOMENT_FRAMES}
-    assert len({m.caption for m in moments}) == len(moments)
     assert sum(m.frames for m in moments) == lineup.FILM_FRAMES
 
 

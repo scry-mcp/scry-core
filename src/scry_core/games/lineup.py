@@ -7,10 +7,9 @@ the stage's music held to the platform's recording, and both wells played from t
 each turn read back and checked.
 
 The last part is the perfect player. Every turn it reads `Player1_Blocks_Tbl` and
-`Player2_Blocks_Tbl` -- the wells, eleven rows of six, as the game keeps them -- off the
-players' own structures, and aims each player at the block nearest the tank: the run of one
-colour it touches comes down, so the well above it falls and the level gives way. The checks
-hold the read to what it fired at and the well to what the read said it cleared.
+`Player2_Blocks_Tbl` (the wells, eleven rows of six) and aims each player at the block nearest
+the tank: the run of one colour it touches comes down. The checks hold the read to what it fired
+at and the well to what the read said it cleared.
 
 Every arrival is the game's own code, never a time, because the ports differ in pace: a routine
 by symbol, or a screen judged at the frame after the game's tick. The one map signs palette
@@ -217,14 +216,7 @@ def opening(binding: Binding) -> list[Step]:
     return [
         Step("to the high scores", "run_to",
              {"ref": "Draw_High_Scores_Screen", "control": CONTROL, "seconds": WAIT_S},
-             arrived("Draw_High_Scores_Screen"),
-             title="Run to a routine by its name",
-             ask=("Run the game until it starts drawing its high-score table, and count "
-                  f"`{CONTROL}` on the way."),
-             shown=("summary", "verdict", "control_hits"),
-             reads=("`TARGET` means the game stopped where `Draw_High_Scores_Screen` begins. "
-                    "`control_hits` counts an address that runs on every tick, so a run that "
-                    "misses its target still says the game was running.")),
+             arrived("Draw_High_Scores_Screen")),
         *shown("drawn", "hiscores", "the table drawn"),
         Step("is hiscores", "screen_map_find", {}, found("hiscores")),
         Step("no credits", "read_memory", {"ref": "Credits", "length": 2},
@@ -233,13 +225,7 @@ def opening(binding: Binding) -> list[Step]:
         *shown("counted", "insert", "the coin counted"),
         Step("is insert", "screen_map_find", {}, found("insert")),
         Step("credits", "read_memory", {"ref": "Credits", "length": 2},
-             word_is("Credits", CREDITS_PER_COIN),
-             title="Read a variable by its name",
-             ask="Read the game's `Credits` variable now that the coin is in.",
-             shown=("summary", "addr", "hex"),
-             reads=("`Credits` is a name from the game's own symbol map, so the same call works "
-                    "on the arcade board and on the PC port. `hex` is the value, low byte first: "
-                    "three credits for one coin.")),
+             word_is("Credits", CREDITS_PER_COIN)),
         Step("save three", "state_write", {"method": "save", "name": "three_credits"},
              saved("three_credits"), volatile=SAVE_VOLATILE),
         pressed["START"],
@@ -716,13 +702,9 @@ def filmed(binding: Binding) -> tuple[Moment, ...]:
     """The moments of a play filmed turn by turn, which the DOS demo still records: the first
     blocks the two players clear, the line a single shot brings down once both wells have
     filled, and the first level giving way to LEVEL 2."""
-    return (Moment(f"play {SHOT_ROUND}: act", f"play {SHOT_ROUND}: film",
-                   "Both players fire into their wells and the first blocks clear"),
-            Moment(f"play {LINE_ROUND}: act", f"play {LINE_ROUND}: film",
-                   "A line comes down in one shot while both players read their wells"),
-            Moment("the clear: finish", "level two: film",
-                   "The first level cleared: LEVEL 2 written on one well, the next level's "
-                   "blocks on the other"))
+    return (Moment(f"play {SHOT_ROUND}: act", f"play {SHOT_ROUND}: film"),
+            Moment(f"play {LINE_ROUND}: act", f"play {LINE_ROUND}: film"),
+            Moment("the clear: finish", "level two: film"))
 
 
 def film_frames(binding: Binding, milliseconds: int) -> int:
@@ -743,9 +725,8 @@ def film_schedule(binding: Binding, run: Run, first: int = FILM_ROUND,
     value)` in the order they fire, and the frames it spans. Each turn is the one the play made,
     rebuilt from the read before it, and only whole turns that fit `budget` frames are kept.
 
-    A key set at a frame notifier reaches the game's own read a frame later than one set at a
-    debugger stop, so it is held a frame less and the pair it belongs to keeps the play's own
-    frames: one press, and the next where the play's next press was.
+    A key set at a frame notifier reaches the game's read a frame later than one set at a
+    debugger stop, so it is held a frame less and the pair keeps the play's own frames.
     """
     hold = film_frames(binding, PAIR_HOLD_MS) - 1
     step = film_frames(binding, binding.step_wait_ms) + 1
@@ -780,9 +761,8 @@ def film_schedule(binding: Binding, run: Run, first: int = FILM_ROUND,
 
 def film_script(events: Sequence[tuple[int, str, str, int]]) -> str:
     """The schedule as one Lua chunk: a frame notifier sets and clears each field on its own
-    frame, so the recording runs the turns with no stop between them. The subscription is kept
-    in a global: MAME drops a notifier whose handle nothing holds, and the schedule would stop
-    a few frames in."""
+    frame, so the recording runs with no stop between turns. The subscription is kept in a
+    global: MAME drops a notifier whose handle nothing holds."""
     index: dict[tuple[str, str], int] = {}
     fields: list[tuple[str, str]] = []
     rows: list[str] = []
@@ -871,12 +851,5 @@ def film(binding: Binding) -> list[Step]:
 def film_moments() -> tuple[Moment, ...]:
     """The loop's moments: four windows of the one continuous recording, from the last turns of
     LEVEL 1 through the clear to the first turns of LEVEL 2."""
-    captions = (
-        "Both players fire into their own wells as the last LEVEL 1 blocks come down",
-        "The second player finishes its level and its new well drops in",
-        "The first player finishes too, and both players stand on LEVEL 2",
-        "Both players work the new LEVEL 2 blocks, each in its own well",
-    )
-    return tuple(Moment("film: arm", "film: record", caption,
-                        skip=n * FILM_MOMENT_FRAMES, frames=FILM_MOMENT_FRAMES)
-                 for n, caption in enumerate(captions))
+    return tuple(Moment("film: arm", "film: record", skip=n * FILM_MOMENT_FRAMES,
+                        frames=FILM_MOMENT_FRAMES) for n in range(4))

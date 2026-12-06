@@ -1,64 +1,42 @@
 """Runs a demo: one server started over stdio, the calls a prompt asks a model to make, each
-answer checked, and a transcript a README can carry without drifting from the server.
+answer checked, and a transcript that does not drift from the server.
 
 A server repository declares a `Demo` in `demos/<name>/demo.py` and hands it to `main`
-(`--binary`, `--transcript`, `--update-readme`, plus `--cwd`, `--rompath`, `--shared` and
-`--display` where the demo `offers` them). Options reach the step declared `options=True`, or
-only those a frozenset names; an option left out is absent, so the server's own default
-decides.
+(`--binary`, `--transcript`, `--update`, plus `--cwd`, `--rompath`, `--shared` and `--display`
+where the demo `offers` them). Options reach the step declared `options=True`, or only those a
+frozenset names. `Demo.about` is what `--help` tells whoever has the demo in front of them: the
+program it needs and how to run it.
 
 stdout is `OK <step>: <summary>` or `FAIL <step>: <why>` per step run, then
-`DEMO <name>: <n> steps, <k> OK` and the paths of the whole transcript and the NORMALISED one,
-which is what a README carries and `readme_drift` compares.
-
+`DEMO <name>: <n> steps, <k> OK` and the paths of the whole transcript and the NORMALISED one.
 Exit codes: 0 every step OK; 1 a step failed (later ones are not run); 2 a usage error; 3
 INVALID, nothing was demonstrated (zero steps, options nothing takes, a `precheck` reason, a
-server that did not start, a check raising `Invalid`, README markers not exactly once, a capture
-the run did not write, a moment its recordings do not hold, a loop that could not be made).
-A demo declared wrongly is no run: `declared` raises `ValueError` before the first call.
-`execute` is the run without its command line. The run ends with the cleanup call unless its
-last step made it, so no emulator outlives it.
+server that did not start, a check raising `Invalid`, a capture the run did not write, a moment
+its recordings do not hold, a loop that could not be made). A demo declared wrongly is no run:
+`declared` raises `ValueError` before the first call. The run ends with the cleanup call unless
+its last step made it, so no emulator outlives it.
 
-`--update-readme` rewrites the README blocks, the capture, the loop and the `Demo.front` flow
-only after a run whose every step was OK. The capture is committed as `screen.png` shown at 4:3
-and cut as the loop is, which `stale` holds it to (`motion.shows_capture`). A demo that names its
-sound, as the step whose reply carries it (`sound`) or as the file the run writes it to
-(`sound_path`), gets `loop.webm` too: the loop's cuts and that WAV, one VP9 and Opus movie.
+`--update` writes into `Demo.folder`, only after a run whose every step was OK: the whole run
+as `FULL_NAME`, the capture as `screen.png` shown at 4:3 and cut as the loop is, the loop, and for
+a demo that names its sound (`sound`, or `sound_path` when no reply carries it) two movies of the
+loop's cuts and that WAV: `ORIGINAL_NAME` and `MOVIE_NAME`. A run also writes `timeline`'s
+document beside the transcript, which a decorator reads to draw over the clip.
 
-The steps that carry an `ask` are the demo's examples, each in the one shape `example` renders:
-they are the README block, and the `Demo.front` flow without their whole replies. The whole
-normalised run is committed beside the README as `FULL_NAME`. `--update-readme` asks for
-`TRY_STEPS` of them.
-
-A demo with a `Lead` opens its repository's README: its loop, large and centred and linked to
-its page, a caption, and one step of the run as an exchange (what was asked, the call, the
-answer, and with `Lead.learns` what the step's check read in it), between the README's
-`lead_begin` and `lead_end` markers.
-
-A run also writes `timeline`'s document beside the transcript: each call with the frames it
-spanned and the input its step's `events` names, which a decorator reads to draw over the clip.
-
-A demo's `Moment`s are what its `loop.webp` shows, cut from the run's own recordings by
-`motion`: the file a `record` step wrote, or the video of a session that records itself
-(`Demo.video`), cut by the `frame` the replies carry. The README's motion block holds the
-picture and each moment's sentence. `stale` asks only that the loop is committed, never that its
-bytes are the run's: a recording is not byte-stable.
+A demo's `Moment`s are what its `loop.webp` shows, cut from the run's own recordings by `motion`:
+the file a `record` step wrote, or the video of a session that records itself (`Demo.video`), cut
+by the `frame` the replies carry.
 
 Normalisation hides what differs between two honest runs and nothing else: `$HOME` as `~`, the
 repository root as `.`, the values of `VOLATILE` keys (and the demo's and step's own) in a reply
-as `<volatile>`, a written picture's `bytes` and `sha256` (the pixels are the run's, the bytes
-the host zlib's), and of `host_args` keys in a call's arguments as `<host>`; a step's `optional`
-keys, which a server sends only sometimes, are left out whether they came or not. Hiding is by
-key, so a reply echoing a host argument needs that key in `volatile` too. A value the demo shows
-is never hidden: if it differs between runs the demo is wrong. A step's summary is never searched
-for volatile values, so it quotes only what the demo shows.
+as `<volatile>`, a written picture's `bytes` and `sha256`, and `host_args` keys in a call's
+arguments as `<host>`; a step's `optional` keys are left out. Hiding is by key, so a reply
+echoing a host argument needs that key in `volatile` too. A step's summary is never searched.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import html
 import importlib.util
 import json
 import os
@@ -66,7 +44,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -78,28 +56,16 @@ from mcp.types import CallToolResult
 from scry_core import example, file_names, fresh, motion, prose, timeline
 from scry_core.verdict import EXIT_FAIL, EXIT_INVALID, EXIT_PASS, Invalid
 
-BEGIN = "<!-- demo-transcript:begin -->"
-END = "<!-- demo-transcript:end -->"
 FULL_NAME = "TRANSCRIPT.md"
 VOLATILE_MARK = "<volatile>"
-
-MOTION_BEGIN = "<!-- demo-motion:begin -->"
-MOTION_END = "<!-- demo-motion:end -->"
-#: The movie a demo that names its sound is written as beside its loop: the loop's cuts and the
-#: sound of the same run, VP9 and Opus.
+HOST_MARK = "<host>"
+#: The movies a demo that names its sound writes beside its loop, both of the loop's cuts and the
+#: sound of the same run: the original, at the recording's own size, VP9 without loss and FLAC;
+#: and the web movie, at the size a page shows it, VP9 and Opus.
+ORIGINAL_NAME = "original.mkv"
 MOVIE_NAME = "loop.webm"
 MOVIE_CRF = "32"
 MOVIE_AUDIO_BITRATE = "96k"
-#: The heading level of a step to try on a demo's own page, and in a README's example calls.
-TRY_LEVEL, FLOW_LEVEL = 3, 4
-HOST_MARK = "<host>"
-
-#: The steps a demo's README offers to try, fewest and most.
-TRY_STEPS = (2, 4)
-#: The most words of a moment's one sentence.
-CAPTION_WORDS = 25
-#: The fields an example's excerpt shows when its step names none.
-EXCERPT = ("summary",)
 #: The tool whose reply names the AVI it wrote, and the reply key every stop counts frames in.
 RECORD_TOOL = "record"
 FRAME_KEY = "frame"
@@ -125,9 +91,8 @@ DISPLAY = "the host's display layout"
 
 def window_args(run: Run) -> dict[str, Any]:
     """What a demo's `start` asks of the window: watched, behind so it takes nobody's focus, on
-    the display `--display` names and the host's main one otherwise. A run somebody watches
-    (`--watch`) starts in the front mode a regular app has, and the runner reads its window back
-    once it is up."""
+    the display `--display` names and the host's main one otherwise. A watched run (`--watch`)
+    starts in the front mode a regular app has."""
     return {"shared": True, "background": not run.watch,
             "display": run.options.get("display", 0)}
 
@@ -208,9 +173,9 @@ class Step:
     summary printed beside OK and raises `StepFailed` to say why not; a reply whose `status` is
     not `ok` fails before `check`. `options` marks the step the command line's options merge
     into (the server's `start`): `True` for all, or the set it takes. `volatile` hides reply keys
-    in this step alone, and `optional` drops from its transcript keys a server sends only
-    sometimes, each with its reason. `failure` words the FAIL of a non-`ok` reply. A check raising
-    `Invalid` ends the run INVALID."""
+    in this step alone, `optional` drops those a server sends only sometimes, each with its
+    reason. `failure` words the FAIL of a non-`ok` reply. A check raising `Invalid` ends the run
+    INVALID."""
 
     name: str
     tool: str
@@ -222,14 +187,6 @@ class Step:
     failure: Callable[[Reply, Run], str] | None = None
     #: An exception in the call itself (timeout, server gone) is INVALID rather than FAIL.
     broken_is_invalid: bool = False
-    #: What a person would type to get this call: the step is one of the demo's examples, with
-    #: `title` heading it and `reads` saying how to read the reply.
-    ask: str = ""
-    title: str = ""
-    reads: str = ""
-    #: The reply's fields an example's excerpt shows, `EXCERPT` when none is named. A named
-    #: field the reply lacks fails the step, so a page never shows a stale shape.
-    shown: tuple[str, ...] = ()
     #: The input the call fired, read from the arguments it was given and its reply, for the
     #: run's timeline.
     events: Callable[[Mapping[str, Any], Reply], Sequence[timeline.Event]] | None = None
@@ -237,72 +194,37 @@ class Step:
 
 @dataclass(frozen=True)
 class Moment:
-    """A stretch of the run the demo's loop shows: what the screen did from the end of step
-    `after` to the end of step `until`, with `caption` as its one sentence. `until` is a
-    `record` step right after `after`, or any later step of a session that records itself.
-    `frames` of the stretch are shown from its frame `skip`; 0 shows it to its end."""
+    """A stretch of the run the demo's loop shows: the screen from the end of step `after` to the
+    end of step `until`, a `record` step right after it or a later step of a session that records
+    itself. `frames` of it are shown from its frame `skip`; 0 is to its end."""
 
     after: str
     until: str
-    caption: str
     skip: int = 0
     frames: int = 0
 
 
-@dataclass(frozen=True)
-class Lead:
-    """How a demo opens the README `front`: its loop linked to its own page, `caption` under
-    it, then step `step` as an exchange: `ask`, the call, and the `answer` fields of its reply
-    on one line; with `learns`, the step's check reads the reply in plain words under it."""
-
-    front: Path
-    step: str
-    ask: str
-    caption: str
-    answer: tuple[str, ...] = ("summary",)
-    learns: bool = False
-
-
-#: Characters of a long string a lead's call keeps at each end: a phone wraps the call only
-#: between its arguments, so a value is as wide as the table's cell can hold.
-LEAD_STRING_ENDS = 4
-
-
-def narrow(value: Any) -> Any:
-    """`value` with every string longer than a phone's cell holds cut to `LEAD_STRING_ENDS`
-    characters at each end, however short the whole call is."""
-    if isinstance(value, str) and len(value) > 2 * LEAD_STRING_ENDS + len(example.ELIDED):
-        return value[:LEAD_STRING_ENDS] + example.ELIDED + value[-LEAD_STRING_ENDS:]
-    if isinstance(value, dict):
-        return {k: narrow(v) for k, v in value.items()}
-    if isinstance(value, list | tuple):
-        return [narrow(v) for v in value]
-    return value
-
-
-#: What a demo draws its loop's cuts with: given the demo, the run and the run's timeline (as
-#: `timeline.loads` reads it), the `motion.Decorator` `motion.build` draws each cut with.
+#: What a demo draws its loop's cuts with: given the demo, the run and its timeline, the
+#: `motion.Decorator` `motion.build` draws each cut with.
 Decoration = Callable[["Demo", "Run", Mapping[str, Any]], motion.Decorator]
 
 
 @dataclass(frozen=True)
 class Demo:
-    """A demo as declared. `offers` names the `OFFERABLE` options it accepts,
-    `reads` those it reads from `run.options` itself. `capture` is the image one step writes in
-    `run.dir`. `precheck` answers why the demo cannot run, or empty. `host_args` maps argument
-    keys that are the host's own to their reasons. `verdict` words the last line. `moments` are
-    what the loop shows, `alt` says what moves in it, and `video` is the folder a session that
-    records itself writes its video in. `sound` names the step whose reply carries the loop's
-    WAV, and `sound_path` names it when no step's reply does (a capture the run took itself);
-    with either, `--update-readme` writes the loop's cuts and that sound as `MOVIE_NAME` beside
-    the webp. `decorator`, when given, draws over the loop's cuts from the run's timeline; a demo
-    without one builds its loop as the recordings are."""
+    """A demo as declared. `offers` names the `OFFERABLE` options it accepts, `reads` those it
+    reads from `run.options` itself. `folder` is where `--update` commits the run's outputs and
+    `capture` the image one step writes in `run.dir`. `precheck` answers why it cannot run.
+    `host_args` maps argument keys that are the host's own to their reasons. `verdict` words the
+    last line, `about` is what `--help` adds. `moments` are what the loop shows, `video` the
+    folder a session that records itself writes its video in. `sound` names the step whose reply
+    carries the WAV the movies take, and `sound_path` names it when no reply does. `decorator`
+    draws over the loop's cuts from the run's timeline."""
 
     name: str
     root: Path
     server: Sequence[str]
     steps: Sequence[Step]
-    readme: Path | None = None
+    folder: Path | None = None
     capture: Callable[[Run], Path] | None = None
     offers: frozenset[str] = frozenset()
     precheck: Callable[[Run], str] | None = None
@@ -310,42 +232,25 @@ class Demo:
     host_args: Mapping[str, str] = field(default_factory=dict)
     reads: frozenset[str] = frozenset()
     verdict: Callable[[int, int], str] | None = None
-    front: Path | None = None
+    about: str = ""
     moments: Sequence[Moment] = ()
-    alt: str = ""
     video: Callable[[Run], Path] | None = None
-    lead: Lead | None = None
     decorator: Decoration | None = None
     #: The step whose reply names the WAV the loop's sound is.
     sound: str = ""
     #: Where the run writes the loop's WAV, when no step's reply names it.
     sound_path: Callable[[Run], Path] | None = None
     #: The most frames a second the loop keeps, and the size it is written at. Left out, the
-    #: loop is `motion.RATE_MAX` and the sharp fit within `motion.FIT`.
+    #: loop is `motion.RATE_MAX` and the sharp fit within `motion.FIT`. The original keeps the
+    #: recording's own rate and size, and so does the web movie unless a decorator drew the loop.
     rate: int | None = None
     canvas: tuple[int, int] | None = None
 
 
-def flow_begin(name: str) -> str:
-    return f"<!-- demo-flow:begin {name} -->"
-
-
-def flow_end(name: str) -> str:
-    return f"<!-- demo-flow:end {name} -->"
-
-
-def lead_begin(name: str) -> str:
-    return f"<!-- demo-lead:begin {name} -->"
-
-
-def lead_end(name: str) -> str:
-    return f"<!-- demo-lead:end {name} -->"
-
-
-def block_span(text: str, begin: str = BEGIN, end: str = END) -> tuple[int, int]:
+def block_span(text: str, begin: str, end: str) -> tuple[int, int]:
     """Where the block between `begin` and `end` sits in `text`; bad markers raise `Invalid`."""
     if text.count(begin) != 1 or text.count(end) != 1:
-        raise Invalid(f"the README must hold {begin} and {end} exactly once each "
+        raise Invalid(f"the document must hold {begin} and {end} exactly once each "
                       f"(found {text.count(begin)} and {text.count(end)})")
     start, stop = text.index(begin) + len(begin), text.index(end)
     if stop < start:
@@ -353,20 +258,19 @@ def block_span(text: str, begin: str = BEGIN, end: str = END) -> tuple[int, int]
     return start, stop
 
 
-def block_of(text: str, begin: str = BEGIN, end: str = END) -> str:
+def block_of(text: str, begin: str, end: str) -> str:
     """The generated block of `text`, without its framing newlines."""
     start, stop = block_span(text, begin, end)
     return text[start:stop].strip("\n")
 
 
-def with_block(text: str, block: str, begin: str = BEGIN, end: str = END) -> str:
+def with_block(text: str, block: str, begin: str, end: str) -> str:
     """`text` with a generated block replaced by `block`."""
     start, stop = block_span(text, begin, end)
     return f"{text[:start]}\n{block.strip(chr(10))}\n{text[stop:]}"
 
 
-def first_difference(want: str, got: str, sides: tuple[str, str] = ("the README", "the run")
-                     ) -> str:
+def first_difference(want: str, got: str, sides: tuple[str, str]) -> str:
     """The first line where `got` departs from `want`, or empty; `sides` names each."""
     a, b = want.splitlines(), got.splitlines()
     for i, (x, y) in enumerate(zip(a, b, strict=False), start=1):
@@ -375,19 +279,6 @@ def first_difference(want: str, got: str, sides: tuple[str, str] = ("the README"
     if len(a) != len(b):
         return f"line {min(len(a), len(b)) + 1}: {sides[0]} has {len(a)}, {sides[1]} {len(b)}"
     return ""
-
-
-def readme_drift(readme: Path, normalised: Path) -> str:
-    """How a run's normalised transcript departs from the README block, or empty."""
-    return first_difference(block_of(readme.read_text(encoding="utf-8")),
-                            normalised.read_text(encoding="utf-8").strip("\n"))
-
-
-def flow_drift(front: Path, name: str, flow: Path) -> str:
-    """How a run's flow departs from demo `name`'s front-door block, or empty."""
-    return first_difference(block_of(front.read_text(encoding="utf-8"), flow_begin(name),
-                                     flow_end(name)),
-                            flow.read_text(encoding="utf-8").strip("\n"))
 
 
 def _marked(mark: str) -> Callable[[re.Match[str]], str]:
@@ -455,24 +346,6 @@ def _picture(value: Mapping[str, Any]) -> bool:
     return isinstance(path, str) and path.lower().endswith(".png") and "sha256" in value
 
 
-def _shows_no_picture_bytes(reply: Mapping[str, Any], fields: Iterable[str]) -> None:
-    """`ValueError` when `fields` of `reply` show a key `PICTURE_VOLATILE` hides in a written
-    picture, the reply's own or one inside a shown field."""
-    fields = list(fields)
-    shown = sorted(set(fields) & set(PICTURE_VOLATILE)) if _picture(reply) else []
-    inside: list[Any] = [reply.get(k) for k in fields]
-    while inside:
-        value = inside.pop()
-        if isinstance(value, Mapping):
-            shown += sorted(set(value) & set(PICTURE_VOLATILE)) if _picture(value) else []
-            inside.extend(value.values())
-        elif isinstance(value, list | tuple):
-            inside.extend(value)
-    if shown:
-        raise ValueError(f"the example shows {sorted(set(shown))}, which the transcript hides in "
-                         "a written picture: show fields that read the same on every run")
-
-
 def placeholder(root: Path) -> str:
     """The repository as a reader copies it: absolute, as tool paths are."""
     return f"/path/to/{root.name}"
@@ -495,53 +368,17 @@ class Transcripts:
     """The run's transcripts; every entry goes to each, normalised through `Normaliser`."""
 
     norm: Normaliser
-    flow_norm: Normaliser | None = None
-    lead: Lead | None = None
     whole: list[str] = field(default_factory=list)
     normalised: list[str] = field(default_factory=list)
-    flow: list[str] = field(default_factory=list)
-    examples: list[str] = field(default_factory=list)
-    #: The lead step's call, its answer and what its check read in it, as a README spells them.
-    exchange: tuple[str, str, str] | None = None
-
-    def answered(self, step: Step, reply: Reply) -> str:
-        """The lead's answer off `reply` as a README spells it, which is the text the step is
-        judged by; `ValueError` when the reply cannot give it on one line."""
-        if self.lead is None:
-            raise ValueError(f"step {step.name} is no lead's")
-        _shows_no_picture_bytes(reply.data, self.lead.answer)
-        spell = self.flow_norm or self.norm
-        return example.answer(spell.reply(reply.data, step.volatile, step.optional),
-                              self.lead.answer)
 
     def add(self, n: int, step: Step, args: Mapping[str, Any], reply: Reply | None,
-            line: str, ok: bool) -> None:
-        """One step's entry in every transcript; a step that passed with an `ask` is an example
-        too, and the lead's step is the README's exchange."""
-        tool, optional = step.tool, step.optional
-        tried = ok and bool(step.ask)
-        spell = self.flow_norm or self.norm
-        if ok and reply is not None and self.lead is not None and step.name == self.lead.step:
-            learned = spell.text(line).removeprefix(f"OK {step.name}: ")
-            self.exchange = (example.call_text(tool, narrow(spell.arguments(dict(args))),
-                                               lines=1),
-                             self.answered(step, reply), learned if self.lead.learns else "")
-        self.whole.append(_entry(n, tool, args, reply, line))
+            line: str) -> None:
+        """One step's entry in every transcript."""
+        self.whole.append(_entry(n, step.tool, args, reply, line))
         normal = None if reply is None else Reply(
-            self.norm.reply(reply.data, step.volatile, optional), reply.attachments)
-        normal_args = self.norm.arguments(dict(args))
-        self.normalised.append(_entry(n, tool, normal_args, normal, self.norm.text(line)))
-        if not tried or reply is None or normal is None:
-            return
-        number = len(self.examples) + 1
-        fields = step.shown or EXCERPT
-        self.examples.append(example.render(example.Example(
-            step.ask, tool, normal_args, normal.data, fields, step.reads, step.title), number,
-            level=TRY_LEVEL))
-        self.flow.append(example.render(example.Example(
-            step.ask, tool, spell.arguments(dict(args)),
-            spell.reply(reply.data, step.volatile, optional), fields, step.reads, step.title),
-            number, whole=False, level=FLOW_LEVEL))
+            self.norm.reply(reply.data, step.volatile, step.optional), reply.attachments)
+        self.normalised.append(_entry(n, step.tool, self.norm.arguments(dict(args)), normal,
+                                      self.norm.text(line)))
 
 
 def _reply(result: CallToolResult) -> Reply:
@@ -599,12 +436,7 @@ class Outcome:
 
 
 async def _drive(demo: Demo, run: Run, stderr_path: Path, norm: Normaliser) -> Outcome:
-    root = norm.root
-    out = Outcome([], Transcripts(norm, Normaliser(
-        root, norm.home, norm.volatile, norm.host,
-        marks={**norm.marks, str(root): placeholder(root)}), demo.lead),
-        timeline.Builder(demo.name))
-    led = demo.lead.step if demo.lead is not None else None
+    out = Outcome([], Transcripts(norm), timeline.Builder(demo.name))
     params = StdioServerParameters(command=demo.server[0], args=list(demo.server[1:]),
                                    cwd=str(demo.root), env=dict(os.environ))
     passed, started = 0, False
@@ -615,10 +447,9 @@ async def _drive(demo: Demo, run: Run, stderr_path: Path, norm: Normaliser) -> O
                 started = True
                 closed = False
                 for n, step in enumerate(demo.steps, start=1):
-                    ok, line, args, reply, events = await _step(
-                        client, step, run, out.transcripts.answered if step.name == led else None)
+                    ok, line, args, reply, events = await _step(client, step, run)
                     out.lines.append(norm.text(line))
-                    out.transcripts.add(n, step, args, reply, line, ok)
+                    out.transcripts.add(n, step, args, reply, line)
                     out.timeline.add(step.name, step.tool, norm.arguments(args),
                                      _status(reply, ok), counted(reply), events,
                                      rows=ran(reply))
@@ -651,12 +482,9 @@ async def _drive(demo: Demo, run: Run, stderr_path: Path, norm: Normaliser) -> O
     return out
 
 
-async def _step(client: Client, step: Step, run: Run,
-                answered: Callable[[Step, Reply], str] | None = None
+async def _step(client: Client, step: Step, run: Run
                 ) -> tuple[bool, str, Mapping[str, Any], Reply | None, Sequence[timeline.Event]]:
-    """Run one step: ok, its line, the arguments sent, the reply and the input it fired.
-    `answered` gives what a README's exchange shows of it, and refuses a reply that cannot say
-    it on one line."""
+    """Run one step: ok, its line, the arguments sent, the reply and the input it fired."""
     args: Mapping[str, Any] = {}
     reply: Reply | None = None
     events: Sequence[timeline.Event] = ()
@@ -674,14 +502,6 @@ async def _step(client: Client, step: Step, run: Run,
         summary = step.check(reply, run)
         if not isinstance(summary, str):
             raise StepFailed(f"the check returned {summary!r}, not a summary")
-        try:
-            if step.ask:
-                example.excerpt(reply.data, step.shown or EXCERPT)
-                _shows_no_picture_bytes(reply.data, step.shown or EXCERPT)
-            if answered is not None:
-                answered(step, reply)
-        except ValueError as e:
-            raise StepFailed(str(e)) from e
         if step.events is not None:
             events = tuple(step.events(args, reply))
         return True, f"OK {step.name}: {_one_line(summary)}", args, reply, events
@@ -728,32 +548,16 @@ KNOWN_OPTIONS = OFFERABLE | {"binary"}
 
 def declared(demo: Demo) -> None:
     """Refuse, as `ValueError`, what a demo declares wrongly, before any call: unknown option
-    names, a step that is no step, an example or a moment past its limits."""
+    names, a step that is no step, a moment past its limits."""
     for step in demo.steps:
         for declared in ("volatile", "optional"):
             if not isinstance(getattr(step, declared), Mapping):
                 raise ValueError(f"step {step.name}: `{declared}` is "
                                  f"{getattr(step, declared)!r}, not a mapping of keys to their "
                                  "reasons")
-        if not (isinstance(step.shown, tuple) and all(isinstance(k, str) for k in step.shown)):
-            raise ValueError(f"step {step.name}: `shown` is {step.shown!r}, not a tuple of the "
-                             "reply's field names")
-        if step.ask or step.reads or step.title:
-            example.checked(f"step {step.name}", step.ask, step.reads)
-            if not step.title.strip():
-                raise ValueError(f"step {step.name}: an example carries a `title`, the few "
-                                 "words that head it")
-            hidden = {*VOLATILE, *demo.volatile, *step.volatile}
-            if shown_hidden := sorted(set(step.shown or EXCERPT) & hidden):
-                raise ValueError(f"step {step.name}: its example shows {shown_hidden}, which "
-                                 "the transcript hides as the host's: show fields that read "
-                                 "the same on every run")
         if not isinstance(step.options, bool | frozenset):
             raise ValueError(f"step {step.name}: `options` is {step.options!r}, not True, False "
                              "or a frozenset of option names")
-        if shown_dropped := sorted(set(step.optional) & set(step.shown)):
-            raise ValueError(f"step {step.name}: `optional` drops {shown_dropped}, and `shown` "
-                             "shows it: a key a page shows comes every run")
     names = [step.name for step in demo.steps]
     if twice := sorted({name for name in names if names.count(name) > 1}):
         raise ValueError(f"the demo {demo.name} names {twice} more than once: a step's reply is "
@@ -765,10 +569,6 @@ def declared(demo: Demo) -> None:
         raise ValueError(f"the demo {demo.name} names a sound and no moment, so it has no loop "
                          "to write a movie of")
     _moments_declared(demo)
-    _lead_declared(demo)
-    if demo.front is not None and not any(step.ask for step in demo.steps):
-        raise ValueError(f"the demo {demo.name} names a front door and no step carries an "
-                         "`ask` to show there")
     named = {("offers", n) for n in demo.offers - OFFERABLE} | {
         ("reads", n) for n in demo.reads - KNOWN_OPTIONS} | {
         (f"step {s.name}", n) for s in demo.steps if isinstance(s.options, frozenset)
@@ -785,9 +585,6 @@ def _moments_declared(demo: Demo) -> None:
     if len(demo.moments) > motion.CUTS_MAX:
         raise ValueError(f"the demo {demo.name} declares {len(demo.moments)} moments, and a "
                          f"loop shows at most {motion.CUTS_MAX}")
-    if demo.moments and not demo.alt.strip():
-        raise ValueError(f"the demo {demo.name} shows moments and its `alt` does not say what "
-                         "moves")
     for moment in demo.moments:
         if unknown := [name for name in (moment.after, moment.until) if name not in names]:
             raise ValueError(f"a moment of the demo {demo.name} names {unknown}, which "
@@ -803,47 +600,6 @@ def _moments_declared(demo: Demo) -> None:
         if moment.skip < 0 or moment.frames < 0:
             raise ValueError(f"the moment until {moment.until!r}: `skip` and `frames` count "
                              "frames, so neither is negative")
-        if not moment.caption.strip() or example.words(moment.caption) > CAPTION_WORDS \
-                or example.sentences(moment.caption) != 1:
-            raise ValueError(f"the moment until {moment.until!r}: its caption is one sentence "
-                             f"of at most {CAPTION_WORDS} words")
-
-
-def _lead_declared(demo: Demo) -> None:
-    """Refuse a lead the demo's own declarations cannot give, before a call is made."""
-    lead = demo.lead
-    if lead is None:
-        return
-    if demo.readme is None or not demo.moments:
-        raise ValueError(f"the demo {demo.name} opens a README with its loop, and it declares "
-                         "no moment or no page of its own")
-    if lead.front.resolve() == demo.readme.resolve():
-        raise ValueError(f"the demo {demo.name}: its lead opens the demo's own page, which the "
-                         "run rewrites from its own blocks")
-    if lead.front.parent.resolve() not in demo.readme.resolve().parents:
-        raise ValueError(f"the demo {demo.name}: its lead opens {lead.front}, and the demo's "
-                         "own page is not under that folder, so no link reaches it")
-    steps = {step.name: step for step in demo.steps}
-    if lead.step not in steps:
-        raise ValueError(f"the demo {demo.name}: its lead names the step {lead.step!r}, which "
-                         "is no step of it")
-    if not (isinstance(lead.answer, tuple) and lead.answer
-            and all(isinstance(k, str) for k in lead.answer)):
-        raise ValueError(f"the demo {demo.name}: its lead's `answer` is {lead.answer!r}, not a "
-                         "tuple of the reply's field names")
-    step = steps[lead.step]
-    hidden = {*VOLATILE, *demo.volatile, *step.volatile, *step.optional}
-    if answer_hidden := sorted(set(lead.answer) & hidden):
-        raise ValueError(f"the demo {demo.name}: its lead answers with {answer_hidden}, which "
-                         "the transcript hides as the host's or drops: answer with fields that "
-                         "read the same on every run")
-    if not lead.ask.strip() or example.words(lead.ask) > example.ASK_WORDS:
-        raise ValueError(f"the demo {demo.name}: its lead's `ask` is {example.words(lead.ask)} "
-                         f"words, and an ask is 1 to {example.ASK_WORDS}")
-    if not lead.caption.strip() or example.words(lead.caption) > CAPTION_WORDS \
-            or example.sentences(lead.caption) != 1:
-        raise ValueError(f"the demo {demo.name}: its lead's caption is one sentence of at most "
-                         f"{CAPTION_WORDS} words")
 
 
 def recorded(frames: int, said: Callable[[Reply, Run], str] | None = None
@@ -918,10 +674,9 @@ def last_under(value: Any, key: str) -> int | None:
 def _span(demo: Demo, run: Run, moment: Moment) -> tuple[Path, int, int]:
     """Where the stretch from `moment.after` to `moment.until` sits in the session's own video:
     the file, its first frame and how many. The video's last frame is the last one any reply
-    counted, so a frame number is a place counted back from the end. A step whose reply counts
-    no frame did not move the machine: it stands at the last frame counted before it. A video
-    longer than the last frame counted says a later step moved the machine uncounted, and is
-    refused: every place would be read that many frames late."""
+    counted, so a place is counted back from the end; a step whose reply counts no frame stands
+    at the last one counted before it. A video longer than the last frame counted means a later
+    step moved the machine uncounted, and is refused: every place would be read late."""
     if demo.video is None:
         raise Invalid(f"the demo {demo.name} names no `video` for its moments")
     folder = demo.video(run)
@@ -978,44 +733,6 @@ def cuts(demo: Demo, run: Run) -> list[motion.Cut]:
     return found
 
 
-def _moving(alt: str, folder: str = "") -> str:
-    """The loop in `folder`, with the still for a reader who asks for no motion."""
-    return ('<picture><source media="(prefers-reduced-motion: reduce)" '
-            f'srcset="{folder}screen.png"><img src="{folder}{motion.LOOP_NAME}" '
-            f'alt="{html.escape(alt, quote=True)}"></picture>')
-
-
-def _inline(text: str) -> str:
-    """A hand-written sentence as HTML: its marks escaped, its `code` in code type."""
-    return re.sub(r"`([^`]+)`", r"<code>\1</code>", html.escape(text, quote=False))
-
-
-def motion_block(demo: Demo, cut_ms: Sequence[int]) -> str:
-    """The README's motion block: the loop, centred, with the still for a reader who asks for no
-    motion, each moment's sentence under it, and how long each lasts for a page that lights them
-    in time."""
-    captions = [f"{n}. {moment.caption}" for n, moment in enumerate(demo.moments, start=1)]
-    return "\n".join([f'<p align="center">{_moving(demo.alt)}</p>', "", *captions, "",
-                      f"<!-- moments-ms: {','.join(str(ms) for ms in cut_ms)} -->"])
-
-
-def lead_block(demo: Demo, lead: Lead, readme: Path, call: str, answer: str,
-               learned: str) -> str:
-    """What opens the README `lead.front`: the demo's loop, centred and linked to its page,
-    its caption, and the exchange as a table of three rows, a fourth with what was `learned`."""
-    folder = readme.resolve().parent.relative_to(lead.front.resolve().parent).as_posix() + "/"
-    rows = (("You ask", _inline(lead.ask)),
-            ("Your client calls", f"<code>{html.escape(call, quote=False)}</code>"),
-            ("SCRY answers", f"<code>{html.escape(answer, quote=False)}</code>"),
-            *([("Your client learns", _inline(learned))] if learned else []))
-    return "\n".join([
-        f'<p align="center"><a href="{folder}">{_moving(demo.alt, folder)}</a></p>',
-        f'<p align="center"><em>{_inline(lead.caption)}</em></p>', "",
-        '<table align="center">',
-        *(f'<tr><th align="left">{head}</th><td>{cell}</td></tr>' for head, cell in rows),
-        "</table>"])
-
-
 def _taken(demo: Demo) -> set[str]:
     """The options a step merges or the demo reads."""
     taken = set(demo.reads)
@@ -1025,8 +742,10 @@ def _taken(demo: Demo) -> set[str]:
 
 
 def _parser(demo: Demo) -> argparse.ArgumentParser:
+    about = f"\n\n{demo.about.strip()}" if demo.about.strip() else ""
     p = argparse.ArgumentParser(prog=f"demos/{demo.name}/demo.py", allow_abbrev=False,
-                                description=f"Run the {demo.name} demo against its server.",
+                                formatter_class=argparse.RawDescriptionHelpFormatter,
+                                description=f"Run the {demo.name} demo against its server.{about}",
                                 epilog="Exit codes: 0 every step OK, 1 a step failed, 2 a usage "
                                        "error, 3 nothing was demonstrated.")
     p.add_argument("--binary", help="the emulator to start; left out, the server's own ladder")
@@ -1046,9 +765,9 @@ def _parser(demo: Demo) -> argparse.ArgumentParser:
                         "and read back that it is there. Every run opens behind by itself")
     p.add_argument("--transcript", type=Path,
                    help="where the whole transcript goes; the run's other files go beside it")
-    p.add_argument("--update-readme", action="store_true",
-                   help="rewrite the README's blocks, TRANSCRIPT.md, screen.png and the loop "
-                        "from this run")
+    p.add_argument("--update", action="store_true",
+                   help="write TRANSCRIPT.md, screen.png, the loop and its movies into the "
+                        "demo's folder from this run")
     return p
 
 
@@ -1068,7 +787,7 @@ def main(demo: Demo, argv: Sequence[str] | None = None) -> int:
     run = Run(dir=transcript.parent, options={k: v for k, v in given.items() if v is not None},
               watch=ns.watch)
     try:
-        code = execute(demo, run, transcript, ns.update_readme)
+        code = execute(demo, run, transcript, ns.update)
     except Invalid as e:
         print(f"INVALID: {e}")
         code = EXIT_INVALID
@@ -1079,72 +798,48 @@ def main(demo: Demo, argv: Sequence[str] | None = None) -> int:
     return code
 
 
-def execute(demo: Demo, run: Run, transcript: Path, update_readme: bool = False) -> int:
+def execute(demo: Demo, run: Run, transcript: Path, update: bool = False) -> int:
     """Run `demo`, write its transcripts at `transcript`, answer the exit code; `Invalid` stops
-    it before a verdict. A run somebody watches (`run.watch`) brings the window to the front once
-    the machine is up."""
+    it before a verdict."""
     if not demo.steps:
         raise Invalid(f"the demo {demo.name} declares zero steps, so it demonstrates nothing")
     untaken = set(run.options) - _taken(demo)
     if untaken:
         raise Invalid(f"options {sorted(untaken)} were given and nothing in the demo "
                       f"{demo.name} takes them")
-    if update_readme:
-        if demo.readme is None or demo.capture is None:
-            raise _no_readme(demo)
-        tried = sum(1 for step in demo.steps if step.ask)
-        if not TRY_STEPS[0] <= tried <= TRY_STEPS[1]:
-            raise Invalid(f"the demo {demo.name} marks {prose.counted(tried, 'step')} with an "
-                          f"`ask`, and a README offers {TRY_STEPS[0]} to {TRY_STEPS[1]} to try")
-        block_span(demo.readme.read_text(encoding="utf-8"))
+    if update:
+        if demo.folder is None or demo.capture is None:
+            raise Invalid(f"the demo {demo.name} names no `folder` and `capture`, so it has "
+                          "nothing to update")
         if demo.moments:
-            block_span(demo.readme.read_text(encoding="utf-8"), MOTION_BEGIN, MOTION_END)
             motion.programs()
             if demo.decorator is not None:
                 _drawing_installed()
-        if demo.front is not None:
-            block_span(demo.front.read_text(encoding="utf-8"), flow_begin(demo.name),
-                       flow_end(demo.name))
-        if demo.lead is not None:
-            block_span(demo.lead.front.read_text(encoding="utf-8"), lead_begin(demo.name),
-                       lead_end(demo.name))
     why = demo.precheck(run) if demo.precheck else ""
     if why:
         raise Invalid(why)
     run.dir.mkdir(parents=True, exist_ok=True)
     capture = demo.capture(run) if demo.capture is not None else None
     if capture is not None:
-        capture.unlink(missing_ok=True)  # only this run's picture may reach the README
+        capture.unlink(missing_ok=True)  # only this run's picture may be committed
     norm = Normaliser(demo.root.resolve(), Path.home().resolve(),
                       {**VOLATILE, **demo.volatile}, demo.host_args)
     files = beside_transcript(transcript)
-    for stale_file in (files.flow, files.examples, files.motion, files.lead, files.timeline):
-        stale_file.unlink(missing_ok=True)  # only this run's may reach a README
+    files.timeline.unlink(missing_ok=True)  # only this run's may be read
     out = asyncio.run(_drive(demo, run, run.dir / "server.stderr", norm))
     if out.transcripts.whole:
         transcript.write_text("\n\n".join(out.transcripts.whole) + "\n", encoding="utf-8")
         files.normalised.write_text(_whole(out.transcripts.normalised), encoding="utf-8")
     if out.timeline.calls:
         files.timeline.write_text(out.timeline.dumps(), encoding="utf-8")
-    if out.transcripts.flow:
-        files.flow.write_text("\n\n".join(out.transcripts.flow) + "\n", encoding="utf-8")
-    if out.transcripts.examples:
-        files.examples.write_text("\n\n".join(out.transcripts.examples) + "\n",
-                                  encoding="utf-8")
-    if out.transcripts.exchange and demo.lead is not None and demo.readme is not None:
-        files.lead.write_text(lead_block(demo, demo.lead, demo.readme,
-                                         *out.transcripts.exchange) + "\n", encoding="utf-8")
     for line in out.lines:
         print(line)
     if out.transcripts.whole:
         print(f"transcript: {transcript}")
         print(f"normalised: {files.normalised}")
     shown = cuts(demo, run) if out.code == EXIT_PASS and demo.moments else []
-    if shown:
-        files.motion.write_text(motion_block(demo, motion.lasting(shown)) + "\n",
-                                encoding="utf-8")
-    if out.code == EXIT_PASS and update_readme and capture is not None and demo.readme:
-        _update_readmes(demo, run, demo.readme, capture, files, shown)
+    if out.code == EXIT_PASS and update and capture is not None and demo.folder:
+        _update(demo, run, demo.folder, capture, files, shown)
     return out.code
 
 
@@ -1163,24 +858,18 @@ def load(demo_file: Path) -> Demo:
 
 @dataclass(frozen=True)
 class Beside:
-    """What a run writes beside its transcript: the normalised run, the front door's flow, the
-    README's examples, its motion block, the front door's lead and the run's timeline."""
+    """What a run writes beside its transcript: the normalised run and the run's timeline."""
 
     normalised: Path
-    flow: Path
-    examples: Path
-    motion: Path
-    lead: Path
     timeline: Path
 
 
 def beside_transcript(transcript: Path) -> Beside:
     """The files a run writes beside `transcript`, named from its stem."""
     stem = file_names.word(transcript.stem, "transcript")
-    def named(part: str) -> Path:
-        return transcript.with_name(file_names.name(stem, part, extension="md"))
-    return Beside(named("normalised"), named("flow"), named("examples"), named("motion"),
-                  named("lead"), named("timeline").with_suffix(".json"))
+    return Beside(transcript.with_name(file_names.name(stem, "normalised", extension="md")),
+                  transcript.with_name(file_names.name(stem, "timeline", extension="md"))
+                  .with_suffix(".json"))
 
 
 def _whole(entries: list[str]) -> str:
@@ -1189,49 +878,6 @@ def _whole(entries: list[str]) -> str:
             f"{prose.counted(len(entries), 'call')}. "
             f"`{VOLATILE_MARK}` stands for a value that changes from run to run, and "
             f"`{HOST_MARK}` for one this host decides.\n\n" + "\n\n".join(entries) + "\n")
-
-
-def stale(demo: Demo, run_dir: Path) -> list[str]:
-    """How the committed README blocks, whole run, flow and picture depart from the run in
-    `run_dir`, one line each, or empty."""
-    files = beside_transcript(run_dir / "transcript.md")
-    needed = ([files.examples, files.normalised] if demo.readme is not None else []) + (
-        [files.flow] if demo.front is not None else []) + (
-        [files.motion] if demo.readme is not None and demo.moments else []) + (
-        [files.lead] if demo.lead is not None else [])
-    if missing := [path.name for path in needed if not path.is_file()]:
-        return [f"{demo.name}: the run in {run_dir} wrote no {', '.join(missing)}"]
-    found = []
-    if demo.readme is not None:
-        if drift := readme_drift(demo.readme, files.examples):
-            found.append(f"{demo.name}'s README: {drift}")
-        whole = demo.readme.with_name(FULL_NAME)
-        if not whole.is_file():
-            found.append(f"{demo.name}'s {FULL_NAME} is not committed")
-        elif drift := first_difference(
-                whole.read_text(encoding="utf-8").strip("\n"),
-                files.normalised.read_text(encoding="utf-8").strip("\n"), (FULL_NAME, "the run")):
-            found.append(f"{demo.name}'s {FULL_NAME}: {drift}")
-    if demo.front is not None and (drift := flow_drift(demo.front, demo.name, files.flow)):
-        found.append(f"the front door's {demo.name} flow: {drift}")
-    if demo.lead is not None and (drift := first_difference(
-            block_of(demo.lead.front.read_text(encoding="utf-8"), lead_begin(demo.name),
-                     lead_end(demo.name)),
-            files.lead.read_text(encoding="utf-8").strip("\n"))):
-        found.append(f"the README's {demo.name} lead: {drift}")
-    if demo.readme is not None and demo.capture is not None:
-        shot, committed = demo.capture(Run(dir=run_dir)), demo.readme.with_name("screen.png")
-        if not (shot.is_file() and committed.is_file()
-                and motion.shows_capture(shot.read_bytes(), committed.read_bytes())):
-            found.append(f"{demo.name}'s screen.png is not this run's capture")
-    if demo.readme is not None and demo.moments:
-        if drift := first_difference(
-                block_of(demo.readme.read_text(encoding="utf-8"), MOTION_BEGIN, MOTION_END),
-                files.motion.read_text(encoding="utf-8").strip("\n")):
-            found.append(f"{demo.name}'s motion block: {drift}")
-        if not demo.readme.with_name(motion.LOOP_NAME).is_file():
-            found.append(f"{demo.name}'s {motion.LOOP_NAME} is not committed")
-    return found
 
 
 def _drawing_installed() -> None:
@@ -1246,17 +892,9 @@ def _drawing_installed() -> None:
                       "extra: install it (`uv sync --extra decorate`)") from e
 
 
-def _no_readme(demo: Demo) -> Invalid:
-    return Invalid(f"the demo {demo.name} has no README block to update")
-
-
-def movie_argv(cuts: Sequence[motion.Cut], sound: Path, box: motion.Box,
-               dest: Path, ffmpeg: str, offset: float = 0.0) -> list[str]:
-    """The ffmpeg call that writes `cuts` as one movie of the loop's picture with `sound`: each
-    frame cropped to `box` and scaled to the size the loop shows it at. A loop cut from later in
-    its recording, `offset` seconds in, takes the sound from there."""
-    columns, rows = box.display(motion.factor(box))
-    size = (len(columns), len(rows))
+def _joined(cuts: Sequence[motion.Cut]) -> tuple[list[Path], list[str]]:
+    """The recordings `cuts` read, and the ffmpeg chains that trim each cut and join them as
+    `[vc]`."""
     sources: list[Path] = []
     chains: list[str] = []
     for n, cut in enumerate(cuts):
@@ -1266,9 +904,20 @@ def movie_argv(cuts: Sequence[motion.Cut], sound: Path, box: motion.Box,
         chains.append(f"[{at}:v]trim=start_frame={cut.first}:end_frame={cut.first + cut.frames}"
                       f",setpts=PTS-STARTPTS[v{n}]")
     joined = "".join(f"[v{n}]" for n in range(len(cuts)))
-    graph = ";".join([*chains, f"{joined}concat=n={len(cuts)}:v=1:a=0[vc]",
-                      f"[vc]crop={box.width}:{box.height}:{box.x}:{box.y},"
-                      f"scale={size[0]}:{size[1]}:flags=neighbor,setsar=1[v]"])
+    chains.append(f"{joined}concat=n={len(cuts)}:v=1:a=0[vc]")
+    return sources, chains
+
+
+def movie_argv(cuts: Sequence[motion.Cut], sound: Path, box: motion.Box,
+               dest: Path, ffmpeg: str, offset: float = 0.0, halved: bool = False) -> list[str]:
+    """The ffmpeg call that writes `cuts` as one movie with `sound`, each frame cropped to `box`
+    and scaled to the size the loop shows it at; `halved` halves a doubled recording first, as
+    the loop did. `offset` seconds into the recording, the sound starts there."""
+    columns, rows = box.display(motion.factor(box))
+    sources, chains = _joined(cuts)
+    half = "scale=iw/2:ih/2:flags=neighbor," if halved else ""
+    graph = ";".join([*chains, f"[vc]{half}crop={box.width}:{box.height}:{box.x}:{box.y},"
+                               f"scale={len(columns)}:{len(rows)}:flags=neighbor,setsar=1[v]"])
     return [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
             *[part for source in sources for part in ("-i", str(source))],
             "-i", str(sound), "-filter_complex", graph, "-map", "[v]",
@@ -1279,11 +928,24 @@ def movie_argv(cuts: Sequence[motion.Cut], sound: Path, box: motion.Box,
             "-c:a", "libopus", "-b:a", MOVIE_AUDIO_BITRATE, "-shortest", str(dest)]
 
 
+def original_argv(cuts: Sequence[motion.Cut], sound: Path, dest: Path, ffmpeg: str,
+                  offset: float = 0.0) -> list[str]:
+    """The ffmpeg call that writes `cuts` as one movie at the recording's own size and rate,
+    with `sound`, losing nothing: VP9 lossless over planar RGB, and FLAC."""
+    sources, chains = _joined(cuts)
+    return [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+            *[part for source in sources for part in ("-i", str(source))],
+            "-i", str(sound), "-filter_complex", ";".join([*chains, "[vc]null[v]"]),
+            "-map", "[v]", "-map", f"{len(sources)}:a",
+            *(["-af", f"atrim=start={offset:.6f},asetpts=PTS-STARTPTS"] if offset else []),
+            "-pix_fmt", "gbrp", "-c:v", "libvpx-vp9", "-lossless", "1", "-row-mt", "1",
+            "-c:a", "flac", "-shortest", str(dest)]
+
+
 def _balanced(terms: Sequence[str]) -> str:
-    """The terms added in a balanced tree: ffmpeg's expression parser recurses once per level of
-    nesting and gives up on a long chain, so a hundred terms nest about seven levels deep instead
-    of a hundred. Addition is associative and every term is a whole number of milliseconds, so
-    each frame starts where the plain sum put it."""
+    """The terms added in a balanced tree: ffmpeg's expression parser gives up on a long chain,
+    so a hundred terms nest about seven levels deep instead of a hundred. Every term is a whole
+    number of milliseconds, so each frame starts where the plain sum put it."""
     level = list(terms)
     while len(level) > 2:
         pairs = [f"({a}+{b})" for a, b in zip(level[::2], level[1::2], strict=False)]
@@ -1298,9 +960,8 @@ def frames_argv(frames: Sequence[motion.Picture], sound: Path, work: Path, dest:
     """The ffmpeg call that writes `frames`, each lasting its own milliseconds, with `sound`: the
     picture the loop shows, as VP9 and Opus.
 
-    The frames go to `work` as PPMs beside a concat list; `setpts` starts each one where the loop's
-    durations put it, added as a balanced tree, and a repeated last frame holds it until the sound
-    ends.
+    The frames go to `work` as PPMs beside a concat list; `setpts` starts each where the loop's
+    durations put it, and a repeated last frame holds it until the sound ends.
     """
     work.mkdir(parents=True, exist_ok=True)
     for old in work.glob("frame-*.ppm"):
@@ -1329,90 +990,78 @@ def frames_argv(frames: Sequence[motion.Picture], sound: Path, work: Path, dest:
             "-c:a", "libopus", "-b:a", MOVIE_AUDIO_BITRATE, "-shortest", str(dest)]
 
 
-def _movie_from(demo: Demo, run: Run, readme: Path, shown: Sequence[motion.Cut],
-                built: motion.Built) -> tuple[Path, bytes]:
-    """The loop's cuts and its sound as one movie, from the sound step's reply or the demo's
-    `sound_path`, built in the run's directory. A loop a decorator drew is written from its own
-    frames, so the movie carries the same picture."""
+def _sound_of(demo: Demo, run: Run) -> Path:
+    """The WAV the loop's movies carry: the sound step's reply names it, or `sound_path` does."""
     if demo.sound:
         reply = run.replies.get(demo.sound)
         named = reply.get("path") if reply is not None else None
         if not isinstance(named, str) or not Path(named).is_file():
-            raise Invalid(f"the step {demo.sound!r} names no sound file, so {MOVIE_NAME} cannot "
+            raise Invalid(f"the step {demo.sound!r} names no sound file, so the movies cannot "
                           "be written")
-        sound = Path(named)
-    elif demo.sound_path is not None:
+        return Path(named)
+    if demo.sound_path is not None:
         sound = demo.sound_path(run)
         if not sound.is_file():
-            raise Invalid(f"`sound_path` names {sound}, which this run did not write, so "
-                          f"{MOVIE_NAME} cannot be written")
-    else:
-        raise Invalid(f"the demo {demo.name} names neither `sound` nor `sound_path`, so "
-                      f"{MOVIE_NAME} cannot be written")
+            raise Invalid(f"`sound_path` names {sound}, which this run did not write, so the "
+                          "movies cannot be written")
+        return sound
+    raise Invalid(f"the demo {demo.name} names neither `sound` nor `sound_path`, so its movies "
+                  "cannot be written")
+
+
+def _movies_from(demo: Demo, run: Run, folder: Path, shown: Sequence[motion.Cut],
+                 built: motion.Built) -> list[tuple[Path, bytes]]:
+    """The web movie and the original, both of the loop's cuts and its sound. A decorated loop
+    gives its own frames to the web movie; any other is cut from the recordings."""
+    sound = _sound_of(demo, run)
     ffmpeg = motion.programs()["ffmpeg"]
     offset = float(motion.offset_of(shown[0])) if shown and shown[0].first else 0.0
-    scratch = run.dir / MOVIE_NAME
-    scratch.unlink(missing_ok=True)
-    if built.frames:
-        argv = frames_argv(built.frames, sound, run.dir / "movie", scratch, ffmpeg, offset)
-    else:
-        argv = movie_argv(shown, sound, built.kept, scratch, ffmpeg, offset)
-    result = subprocess.run(argv, capture_output=True, text=True)
-    if result.returncode != 0 or not scratch.is_file():
-        raise Invalid(f"ffmpeg could not write {MOVIE_NAME}: "
-                      f"{result.stderr.strip()[-300:] or 'no file was written'}")
-    return readme.with_name(MOVIE_NAME), scratch.read_bytes()
+    web = run.dir / MOVIE_NAME
+    original = run.dir / ORIGINAL_NAME
+    argvs = {MOVIE_NAME: (frames_argv(built.frames, sound, run.dir / "movie", web, ffmpeg, offset)
+                          if demo.decorator is not None and built.frames else
+                          movie_argv(shown, sound, built.kept, web, ffmpeg, offset,
+                                     built.halved)),
+             ORIGINAL_NAME: original_argv(shown, sound, original, ffmpeg, offset)}
+    made = []
+    for name, argv in argvs.items():
+        scratch = run.dir / name
+        scratch.unlink(missing_ok=True)
+        result = subprocess.run(argv, capture_output=True, text=True)
+        if result.returncode != 0 or not scratch.is_file():
+            raise Invalid(f"ffmpeg could not write {name}: "
+                          f"{result.stderr.strip()[-300:] or 'no file was written'}")
+        made.append((folder / name, scratch.read_bytes()))
+    return made
 
 
-def _update_readmes(demo: Demo, run: Run, readme: Path, capture: Path, files: Beside,
-                    shown: Sequence[motion.Cut]) -> None:
-    """Rewrite the README blocks, whole run, picture, loop and flow; every text and the loop are
-    built before any file is written, so a failure leaves all as they were."""
+def _update(demo: Demo, run: Run, folder: Path, capture: Path, files: Beside,
+            shown: Sequence[motion.Cut]) -> None:
+    """Write the run's whole transcript, picture, loop and movies into `folder`; the loop and the
+    movies are built before any file is written, so a failure leaves all as they were."""
     if not capture.is_file():
-        raise Invalid(f"the capture {capture} was not written by this run, so the README was "
-                      "left as it was")
-    text = with_block(readme.read_text(encoding="utf-8"),
-                      files.examples.read_text(encoding="utf-8"))
-    if shown:
-        text = with_block(text, files.motion.read_text(encoding="utf-8"), MOTION_BEGIN,
-                          MOTION_END)
-    fronts: dict[Path, tuple[str, list[str]]] = {}
-
-    def opened(front: Path, what: str, block: Path, begin: str, end: str) -> None:
-        """One more generated block of `front`, which a flow and a lead may share."""
-        before, parts = fronts.get(front.resolve(), (front.read_text(encoding="utf-8"), []))
-        fronts[front.resolve()] = (with_block(before, block.read_text(encoding="utf-8"), begin,
-                                              end), [*parts, what])
-
-    if demo.front is not None:
-        opened(demo.front, "flow", files.flow, flow_begin(demo.name), flow_end(demo.name))
-    if demo.lead is not None:
-        opened(demo.lead.front, "lead", files.lead, lead_begin(demo.name), lead_end(demo.name))
+        raise Invalid(f"the capture {capture} was not written by this run, so {folder} was left "
+                      "as it was")
     built = None
     if shown:
         draw = () if demo.decorator is None else (
             demo.decorator(demo, run, timeline.loads(files.timeline.read_text(encoding="utf-8"))),)
         built = motion.build(shown, run.dir / "loop", *draw,
                              rate=demo.rate or motion.RATE_MAX, canvas=demo.canvas)
-    movie = None
+    movies = None
     if built is not None and (demo.sound or demo.sound_path is not None):
-        movie = _movie_from(demo, run, readme, shown, built)
+        movies = _movies_from(demo, run, folder, shown, built)
     picture = capture.read_bytes()
     picture = motion.still(picture, built.kept if built is not None else motion.whole(picture))
-    readme.with_name("screen.png").write_bytes(picture)
-    shutil.copyfile(files.normalised, readme.with_name(FULL_NAME))
-    readme.write_text(text, encoding="utf-8")
-    print(f"README: {readme} blocks, {FULL_NAME} and screen.png rewritten")
-    for front, (written, parts) in fronts.items():
-        front.write_text(written, encoding="utf-8")
-        print(f"README: {front} {' and '.join(parts)} {demo.name} rewritten")
+    folder.joinpath("screen.png").write_bytes(picture)
+    shutil.copyfile(files.normalised, folder / FULL_NAME)
+    print(f"demo: {folder} {FULL_NAME} and screen.png rewritten")
     if built is not None:
-        loop = readme.with_name(motion.LOOP_NAME)
+        loop = folder / motion.LOOP_NAME
         fresh.replace(loop, built.data, "the demo's loop")
-        print(f"README: {loop} rewritten: {len(built.data)} bytes, "
+        print(f"demo: {loop} rewritten: {len(built.data)} bytes, "
               f"{'lossless' if built.lossless else 'lossy'}, "
               f"{sum(built.cut_ms) / 1000:g} s in {prose.counted(len(shown), 'moment')}")
-    if movie is not None:
-        dest, data = movie
-        fresh.replace(dest, data, "the demo's loop with its sound")
-        print(f"README: {dest} rewritten: {len(data)} bytes")
+    for dest, data in movies or ():
+        fresh.replace(dest, data, f"the demo's {dest.name}")
+        print(f"demo: {dest} rewritten: {len(data)} bytes")

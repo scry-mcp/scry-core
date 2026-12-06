@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from typing import Any
 
 ASK_WORDS = 25
@@ -172,20 +171,6 @@ def excerpt(reply: Mapping[str, Any], fields: Sequence[str]) -> str:
                      f"and a reply shows at most {REPLY_LINES}: name fewer fields")
 
 
-@dataclass(frozen=True)
-class Example:
-    """One example: the `ask` a person types, the call, the reply it got, the `fields` of it the
-    excerpt shows and the sentences that read them. `title` heads it on a page of several."""
-
-    ask: str
-    tool: str
-    args: Mapping[str, Any]
-    reply: Mapping[str, Any]
-    fields: Sequence[str]
-    reads: str
-    title: str = ""
-
-
 def checked(where: str, ask: str, reads: str) -> None:
     """`ValueError` naming `where` when an ask or its reading passes the limits a page holds."""
     if not ask.strip() or words(ask) > ASK_WORDS:
@@ -194,21 +179,6 @@ def checked(where: str, ask: str, reads: str) -> None:
         raise ValueError(f"{where}: `reads` is {words(reads)} words in {sentences(reads)} "
                          f"sentences, and a reply is read in at most {READS_SENTENCES} sentences "
                          f"and {READS_WORDS} words")
-
-
-def answer(reply: Mapping[str, Any], fields: Sequence[str]) -> str:
-    """The `fields` of `reply` on one line, for an exchange a README opens with: one string
-    said bare, anything else as JSON. `ValueError` when a field is missing or the line passes
-    `COLUMNS`."""
-    if lacking := [k for k in fields if k not in reply]:
-        raise ValueError(f"the exchange answers with {lacking}, which the reply does not carry")
-    only = reply[fields[0]] if len(fields) == 1 else None
-    line = only if isinstance(only, str) else json.dumps({k: reply[k] for k in fields},
-                                                         ensure_ascii=False)
-    if len(line) > COLUMNS or "\n" in line:
-        raise ValueError(f"the exchange's answer is {len(line)} characters on its one line, and "
-                         f"a line holds {COLUMNS}: name other fields")
-    return line
 
 
 def asked(ask: str) -> list[str]:
@@ -230,17 +200,3 @@ def folded(summary: str, *parts: str) -> list[str]:
     for part in parts:
         lines += ["", part]
     return [*lines, "", "</details>"]
-
-
-def render(example: Example, number: int = 0, whole: bool = True, level: int = 0) -> str:
-    """The example in its one shape; `whole` adds the reply entire, folded. Its title is a
-    heading of `level`, so a page's outline lists its examples, or bold when `level` is 0."""
-    titled = f"{number}. {example.title}" if number else example.title
-    head = f"{'#' * level} {titled}" if level else f"**{titled}**"
-    parts = [head, ""] if example.title else []
-    parts += [*asked(example.ask), "",
-              *answered(example.tool, example.args, example.reply, example.fields), "",
-              example.reads]
-    if whole:
-        parts += ["", *folded("The whole reply", fenced(dict(example.reply)))]
-    return "\n".join(parts)

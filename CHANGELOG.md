@@ -2,6 +2,21 @@
 
 What a server author notices. A client's view of each server is in that server's own changelog.
 
+## 0.129.0
+
+- A demo run no longer writes READMEs. `Demo.readme` is `Demo.folder`, the place `--update`
+  commits `TRANSCRIPT.md`, `screen.png`, `loop.webp` and the movies, and `--update-readme` is
+  `--update`. `Demo.front`, `Demo.lead`, `Lead`, `Demo.alt`, `Moment.caption` and the `ask`,
+  `title`, `reads` and `shown` of a `Step` are gone with the blocks they fed, and so are
+  `stale`, `readme_drift`, `flow_drift`, `example.render`, `example.answer`,
+  `motion.shows_capture` and `motion.lasting`.
+- `Demo.about` is the text `--help` prints after the demo's name: the program it needs and how to
+  run it.
+- A demo that names its sound writes `original.mkv`: the loop's cuts at the recording's own size
+  and rate with the sound, VP9 lossless over planar RGB and FLAC, so nothing the demo recorded is
+  lost. `loop.webm`, the web version, is no longer sized by the light loop's `canvas` or `rate`:
+  only a decorated loop gives its own frames to it.
+
 ## 0.128.0
 
 - A demo can carry its run's own sound: `Demo.sound` names the step whose reply carries the WAV

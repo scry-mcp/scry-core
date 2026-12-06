@@ -80,30 +80,6 @@ def test_a_call_asked_on_one_line_has_its_long_values_cut_to_fit_it() -> None:
     assert "\n" not in many and len(many) <= example.COLUMNS and many.endswith(" more)"), many
 
 
-def test_an_answer_is_the_named_fields_on_one_line_or_a_refusal() -> None:
-    reply = {"summary": "find: 1 hit", "hits": ["82DD:0000000F"], "hits_total": 1, "long": "x" * 99}
-    assert example.answer(reply, ("hits", "hits_total")) == \
-        '{"hits": ["82DD:0000000F"], "hits_total": 1}'
-    assert example.answer(reply, ("summary",)) == "find: 1 hit", "one string is said bare"
-    with pytest.raises(ValueError, match="answer is 3 characters on its one line"):
-        example.answer({"said": "a\nb"}, ("said",))
-    with pytest.raises(ValueError, match=r"answers with \['gone'\], which the reply does not"):
-        example.answer(reply, ("gone", "hits"))
-    with pytest.raises(ValueError, match=r"answer is 128 characters on its one line, and a line "
-                                         r"holds 100: name other fields"):
-        example.answer(reply, ("long", "hits_total"))
-
-
-@pytest.mark.parametrize(("level", "head"), [(0, "**2. Read it**"), (3, "### 2. Read it"),
-                                             (4, "#### 2. Read it")])
-def test_an_example_is_headed_in_bold_or_by_a_heading_of_the_level_its_page_gives(
-        level: int, head: str) -> None:
-    shown = example.render(example.Example("Read it.", "read", {}, {"summary": "read"},
-                                           ("summary",), "It says what it read.", "Read it"),
-                           2, whole=False, level=level)
-    assert shown.splitlines()[:3] == [head, "", "Ask:"], shown
-
-
 def test_an_excerpt_shows_the_named_fields_in_their_order_and_cuts_a_long_string() -> None:
     reply = {"summary": "s" * 300, "status": "ok", "hits": ["82DD:0000000F"], "hits_total": 1}
     text = example.excerpt(reply, ("hits_total", "summary"))
@@ -130,23 +106,6 @@ def test_an_excerpt_past_its_lines_or_its_columns_is_refused() -> None:
 def test_words_and_sentences_are_counted_as_a_reader_counts_them(
         text: str, words: int, sentences: int) -> None:
     assert (example.words(text), example.sentences(text)) == (words, sentences)
-
-
-def test_an_example_is_rendered_in_its_one_shape() -> None:
-    reply = {"summary": "find: 1 hit", "status": "ok", "hits": ["82DD:0000000F"], "hits_total": 1}
-    one = example.Example("Find where the game keeps that sentence.", "find",
-                          {"data_hex": "4e6f", "ref": "0000:0000"}, reply,
-                          ("summary", "hits"), "One address holds it.", "Find the line")
-    assert example.render(one, 2) == "\n".join([
-        "**2. Find the line**", "", "Ask:", "", "> Find where the game keeps that sentence.", "",
-        "Call:", "", "```text", 'find(data_hex="4e6f", ref="0000:0000")', "```", "",
-        "Reply, 2 of 4 fields:", "", "```json", "{", '  "summary": "find: 1 hit",',
-        '  "hits": ["82DD:0000000F"]', "}", "```", "", "One address holds it.", "",
-        "<details><summary>The whole reply</summary>", "", example.fenced(reply), "",
-        "</details>"])
-    bare = example.render(example.Example("Ask it.", "close", {}, reply, ("status",), "Read it."),
-                          whole=False)
-    assert bare.startswith("Ask:\n\n> Ask it.") and "<details>" not in bare, bare
 
 
 def test_a_call_no_cut_can_fit_keeps_only_its_tool() -> None:

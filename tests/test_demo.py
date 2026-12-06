@@ -1,6 +1,6 @@
 """The demo runner against a real MCP server of the tests' own (`fixtures/demo/server.py`),
 started over stdio by the real `mcp` library: each line of the output contract, its exit codes,
-the README block and the normalisation."""
+the files an update commits and the normalisation."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ import pytest
 from mcp.client import Client
 
 from scry_core import demo as d
-from scry_core import example, motion, png, timeline, verdict
+from scry_core import motion, png, timeline, verdict
 from scry_core.verdict import EXIT_INVALID
 
 SERVER = Path(__file__).resolve().parent / "fixtures" / "demo" / "server.py"
@@ -31,8 +31,6 @@ FIXTURE_FRAMES, FIXTURE_MS = 120, 2000
 needs_loop_programs = pytest.mark.skipif(
     any(shutil.which(name) is None for name in motion.PROGRAMS),
     reason="a loop is made by ffmpeg and img2webp on PATH")
-README = (f"# A demo\n\n{d.MOTION_BEGIN}\nold motion\n{d.MOTION_END}\n\nBefore.\n\n"
-          f"{d.BEGIN}\nold block\n{d.END}\n\nAfter.\n")
 
 
 def _said(field: str) -> Any:
@@ -44,32 +42,27 @@ def _shot(tmp_path: Path) -> Path:
 
 
 def _demo(tmp_path: Path, steps: list[d.Step] | None = None, **kw: Any) -> d.Demo:
-    readme = tmp_path / "demos" / "x" / "README.md"
-    readme.parent.mkdir(parents=True, exist_ok=True)
-    if not readme.exists():
-        readme.write_text(README, encoding="utf-8")
+    folder = tmp_path / "demos" / "x"
+    folder.mkdir(parents=True, exist_ok=True)
     default = [
-        d.Step("boot", "start", {"value": 7}, _said("value"), options=True,
-               ask="Start the machine with the value 7.", title="Start it",
-               reads="The reply says where the machine stands.", shown=("value",)),
-        d.Step("look", "read", {}, _said("value"), ask="Read the value back.",
-               title="Read it back", reads="`value` is what the start set."),
+        d.Step("boot", "start", {"value": 7}, _said("value"), options=True),
+        d.Step("look", "read", {}, _said("value")),
         d.Step("shot", "picture", lambda run: {"dest": run.dir / "shot.png"},
                lambda reply, run: "a picture"),
         d.Step("end", "close", {}, lambda reply, run: "closed"),
     ]
     fields: dict[str, Any] = {
         "name": "x", "root": tmp_path, "server": [sys.executable, str(SERVER)],
-        "readme": readme, "steps": default if steps is None else steps,
+        "folder": folder, "steps": default if steps is None else steps,
         "capture": lambda run: run.dir / "shot.png"}
     fields.update(kw)
     return d.Demo(**fields)
 
 
-def _readme(demo: d.Demo) -> Path:
-    """The demo's README, which every demo of these cases has."""
-    assert demo.readme is not None
-    return demo.readme
+def _folder(demo: d.Demo) -> Path:
+    """The folder an update writes into, which every demo of these cases has."""
+    assert demo.folder is not None
+    return demo.folder
 
 
 def _run(demo: d.Demo, tmp_path: Path, *argv: str) -> int:
@@ -225,8 +218,8 @@ def test_a_session_that_ends_in_an_error_after_its_steps_fails(
         "DEMO x: 1 step, 1 OK"]
 
 
-@pytest.mark.parametrize("argv", [["--bogus"], ["--update"], ["--rompath", "/x"], ["--shared"],
-                                  ["--cwd", "/x"]])
+@pytest.mark.parametrize("argv", [["--bogus"], ["--upd"], ["--update-readme"],
+                                  ["--rompath", "/x"], ["--shared"], ["--cwd", "/x"]])
 def test_an_unknown_or_abbreviated_option_exits_2(tmp_path: Path, argv: list[str]) -> None:
     with pytest.raises(SystemExit) as exc:
         d.main(_demo(tmp_path), argv)
@@ -284,6 +277,32 @@ def test_a_watched_run_brings_the_window_forward_once_the_machine_is_up(
     assert "OK window: the window on display 0, in front" in capsys.readouterr().out
 
 
+def test_a_window_the_server_refuses_to_bring_forward_fails_the_watched_run(
+        tmp_path: Path, log: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(d, "WINDOW_TOOL", "refuse")
+    demo = _demo(tmp_path, steps=[d.Step("boot", "start", {}, _said("value"), options=True)])
+    assert _run(demo, tmp_path, "--watch") == verdict.EXIT_FAIL
+    assert "FAIL refuse: " in capsys.readouterr().out
+
+
+def test_a_window_call_that_raises_fails_the_watched_run(
+        tmp_path: Path, log: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    real = d._reply
+
+    def reply(result: Any) -> d.Reply:
+        if "the window" in str((result.structured_content or {}).get("summary", "")):
+            raise RuntimeError("no window")
+        return real(result)
+
+    monkeypatch.setattr(d, "_reply", reply)
+    demo = _demo(tmp_path, steps=[d.Step("boot", "start", {}, _said("value"), options=True)])
+    assert _run(demo, tmp_path, "--watch") == verdict.EXIT_FAIL
+    assert ("FAIL window: the window could not be brought forward (RuntimeError: no window)"
+            in capsys.readouterr().out)
+
+
 def test_a_step_takes_only_the_options_it_names(tmp_path: Path, log: Path) -> None:
     demo = _demo(tmp_path, offers=frozenset({"shared"}), reads=frozenset({"shared"}), steps=[
         d.Step("boot", "start", lambda run: {"value": 9 if run.options.get("shared") else 7},
@@ -324,27 +343,6 @@ def test_options_given_with_no_step_to_take_them_are_invalid(
 def test_a_demo_cannot_offer_an_option_the_runner_does_not_know(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="rompth"):
         d.main(_demo(tmp_path, offers=frozenset({"rompth"})), [])
-
-
-def test_update_readme_rewrites_the_block_and_the_capture(
-        tmp_path: Path, log: Path) -> None:
-    demo = _demo(tmp_path)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    text = _readme(demo).read_text()
-    examples = tmp_path / "out" / "transcript-examples.md"
-    assert d.block_of(text) == examples.read_text().strip("\n")
-    assert text.startswith("# A demo\n\n") and text.endswith("\n\nAfter.\n")
-    assert "old motion" in text, "a demo with no moment had its motion block rewritten"
-    capture = png.decode(_shot(tmp_path).read_bytes())
-    still = png.decode((_readme(demo).parent / "screen.png").read_bytes())
-    assert (still.width, still.height) == (11, 8), "an 8 x 8 capture is shown at 4:3"
-    stride = capture.width * 3
-    assert still.pixels == b"".join(
-        capture.pixels[y * stride + c * 8 // 11 * 3:y * stride + c * 8 // 11 * 3 + 3]
-        for y in range(8) for c in range(11))
-    assert d.readme_drift(_readme(demo), examples) == ""
-    examples.write_text(examples.read_text().replace("Start it", "Stop it", 1))
-    assert d.readme_drift(_readme(demo), examples).startswith("line 1: the README has ")
 
 
 def _pointed(args: Mapping[str, Any], reply: d.Reply) -> list[timeline.Event]:
@@ -440,17 +438,13 @@ def _film(name: str = "film") -> d.Step:
 def _moment_demo(tmp_path: Path, **kw: Any) -> d.Demo:
     """The default demo with a recording after its picture, shown as its one moment."""
     steps = [
-        d.Step("boot", "start", {"value": 7}, _said("value"), options=True,
-               ask="Start the machine with the value 7.", title="Start it",
-               reads="The reply says where the machine stands.", shown=("value",)),
+        d.Step("boot", "start", {"value": 7}, _said("value"), options=True),
         d.Step("shot", "picture", lambda run: {"dest": run.dir / "shot.png"},
-               lambda reply, run: "a picture", ask="Take a picture of the screen.",
-               title="Take a picture", reads="`path` is the file the picture went to."),
+               lambda reply, run: "a picture"),
         _film(),
         d.Step("end", "close", {}, lambda reply, run: "closed"),
     ]
-    fields: dict[str, Any] = {"moments": (d.Moment("shot", "film", "The pattern moves."),),
-                              "alt": "A test pattern moving"}
+    fields: dict[str, Any] = {"moments": (d.Moment("shot", "film"),)}
     fields.update(kw)
     return _demo(tmp_path, steps, **fields)
 
@@ -467,11 +461,6 @@ def test_a_recording_a_moment_shows_is_a_call_of_the_demo_s_own(
     assert '"frame_before": "<volatile>"' in normalised, \
         "where the recording began is the host's and must not be compared"
     assert f'"frames": {FIXTURE_FRAMES}' in normalised, "the frames asked are the demo's own"
-    block = (tmp_path / "out" / "transcript-motion.md").read_text()
-    assert block == ('<p align="center"><picture><source media="(prefers-reduced-motion: '
-                     'reduce)" srcset="screen.png"><img src="loop.webp" alt="A test pattern '
-                     'moving"></picture></p>\n\n1. The pattern moves.\n\n'
-                     f"<!-- moments-ms: {FIXTURE_MS} -->\n")
 
 
 def test_a_recording_a_bound_or_a_stop_cut_is_a_failed_step(tmp_path: Path) -> None:
@@ -515,18 +504,14 @@ def test_an_earlier_run_s_recording_is_not_left_for_this_run(tmp_path: Path, log
 
 
 @needs_loop_programs
-def test_update_readme_makes_the_loop_beside_the_capture_and_writes_the_motion_block(
+def test_update_makes_the_loop_beside_the_capture(
         tmp_path: Path, log: Path, capsys: pytest.CaptureFixture[str]) -> None:
     demo = _moment_demo(tmp_path)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    loop = _readme(demo).with_name(motion.LOOP_NAME)
+    assert _run(demo, tmp_path, "--update") == verdict.EXIT_PASS
+    loop = _folder(demo) / motion.LOOP_NAME
     data = loop.read_bytes()
     assert data[:4] == b"RIFF" and data[8:12] == b"WEBP" and b"ANIM" in data[:64], data[:64]
     assert 0 < len(data) <= motion.BUDGET_BYTES, len(data)
-    text = _readme(demo).read_text()
-    assert d.block_of(text, d.MOTION_BEGIN, d.MOTION_END) == (
-        tmp_path / "out" / "transcript-motion.md").read_text().strip("\n")
-    assert "old motion" not in text and "1. The pattern moves." in text
     assert f"{loop} rewritten: {len(data)} bytes, lossless, 2 s in 1 moment" \
         in capsys.readouterr().out
 
@@ -567,7 +552,7 @@ def test_a_demo_s_decorator_is_given_the_demo_the_run_and_its_timeline_and_draws
         return _same_pictures
 
     demo = _moment_demo(tmp_path, decorator=decorator)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
+    assert _run(demo, tmp_path, "--update") == verdict.EXIT_PASS
     assert seen == [(_same_pictures,)], "the loop was not built with the demo's decorator"
     (there, run, document), = given
     assert there is demo and run.dir.is_dir()
@@ -580,7 +565,7 @@ def test_a_demo_with_no_decorator_builds_its_loop_with_nothing_to_draw(
         tmp_path: Path, log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen = _spied_build(monkeypatch)
     _without_the_extra(monkeypatch)
-    assert _run(_moment_demo(tmp_path), tmp_path, "--update-readme") == verdict.EXIT_PASS
+    assert _run(_moment_demo(tmp_path), tmp_path, "--update") == verdict.EXIT_PASS
     assert seen == [()]
 
 
@@ -593,7 +578,7 @@ def test_a_decorate_module_that_fails_for_another_reason_is_not_blamed_on_the_ex
     monkeypatch.setattr(importlib, "import_module", broken)
     monkeypatch.setattr(motion, "programs", lambda: {"ffmpeg": "ffmpeg", "img2webp": "img2webp"})
     demo = _moment_demo(tmp_path, decorator=lambda demo, run, document: _same_pictures)
-    assert _run(demo, tmp_path, "--update-readme") == EXIT_INVALID
+    assert _run(demo, tmp_path, "--update") == EXIT_INVALID
     said = capsys.readouterr().out
     assert "scry_core.gone" in said and "`decorate` extra" not in said, said
 
@@ -604,7 +589,7 @@ def test_a_decorated_demo_without_the_extra_is_invalid_before_the_emulator_runs(
     _without_the_extra(monkeypatch)
     monkeypatch.setattr(motion, "programs", lambda: {"ffmpeg": "ffmpeg", "img2webp": "img2webp"})
     demo = _moment_demo(tmp_path, decorator=lambda demo, run, document: _same_pictures)
-    assert _run(demo, tmp_path, "--update-readme") == EXIT_INVALID
+    assert _run(demo, tmp_path, "--update") == EXIT_INVALID
     assert "`decorate` extra" in capsys.readouterr().out
     assert _calls(log) == [], "the emulator ran for a loop that could not be drawn"
 
@@ -614,104 +599,30 @@ def test_a_loop_past_its_budget_is_invalid_naming_its_bytes(
         tmp_path: Path, log: Path, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str]) -> None:
     demo = _moment_demo(tmp_path)
-    committed = _readme(demo).with_name(motion.LOOP_NAME)
+    committed = _folder(demo) / motion.LOOP_NAME
     committed.write_bytes(b"the loop in the repository")
     monkeypatch.setattr(motion, "BUDGET_BYTES", 10)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_INVALID
+    assert _run(demo, tmp_path, "--update") == verdict.EXIT_INVALID
     said = capsys.readouterr().out
     assert "INVALID: the loop is " in said and "bytes lossless and " in said \
         and "bytes lossy, past the 10-byte budget" in said, said
-    assert _readme(demo).read_text() == README, "the README was written over a refused loop"
+    assert not (_folder(demo) / "screen.png").exists(), \
+        "the picture was written over a refused loop"
     assert committed.read_bytes() == b"the loop in the repository", \
         "a refused loop replaced the committed one"
-
-
-def test_a_run_that_cannot_write_its_readmes_leaves_the_committed_loop_as_it_was(
-        tmp_path: Path, log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(motion, "programs", lambda: {"ffmpeg": "ffmpeg", "img2webp": "img2webp"})
-    front = _front(tmp_path)
-
-    def vanish(reply: d.Reply, run: d.Run) -> str:
-        front.write_text("# no markers now\n")
-        return "markers gone"
-
-    demo = _moment_demo(tmp_path, front=front)
-    demo = d.Demo(**{**demo.__dict__, "steps": [
-        *demo.steps[:-1], d.Step("end", "close", {}, vanish)]})
-    committed = _readme(demo).with_name(motion.LOOP_NAME)
-    committed.write_bytes(b"the loop in the repository")
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_INVALID
-    assert committed.read_bytes() == b"the loop in the repository"
-    assert _readme(demo).read_text() == README
 
 
 def test_a_loop_with_a_program_missing_is_invalid_by_name_and_runs_nothing(
         tmp_path: Path, log: Path, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(shutil, "which", lambda name: "/bin/ffmpeg" if name == "ffmpeg" else None)
-    assert _run(_moment_demo(tmp_path), tmp_path, "--update-readme") == verdict.EXIT_INVALID
+    assert _run(_moment_demo(tmp_path), tmp_path, "--update") == verdict.EXIT_INVALID
     assert "INVALID: img2webp is not on PATH, and a demo's loop.webp is made with ffmpeg and " \
         "img2webp" in capsys.readouterr().out
     assert _calls(log) == [], "the server ran for a loop that could not be made"
     monkeypatch.setattr(shutil, "which", lambda name: None)
     with pytest.raises(verdict.Invalid, match="ffmpeg and img2webp are not on PATH"):
         motion.programs()
-
-
-def test_a_readme_without_its_motion_markers_is_invalid_and_runs_nothing(
-        tmp_path: Path, log: Path) -> None:
-    demo = _moment_demo(tmp_path)
-    bare = f"# A demo\n\n{d.BEGIN}\nold block\n{d.END}\n"
-    _readme(demo).write_text(bare)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_INVALID
-    assert _readme(demo).read_text() == bare and _calls(log) == []
-
-
-@needs_loop_programs
-def test_stale_ignores_a_loop_s_bytes_and_names_what_departs_from_the_run(
-        tmp_path: Path, log: Path) -> None:
-    demo = _moment_demo(tmp_path)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    assert d.stale(demo, tmp_path / "out") == []
-    loop = _readme(demo).with_name(motion.LOOP_NAME)
-    loop.write_bytes(loop.read_bytes() + b"another host's encoder")
-    assert d.stale(demo, tmp_path / "out") == [], "a recording was compared byte for byte"
-    readme = _readme(demo)
-    readme.write_text(readme.read_text().replace("The pattern moves.", "It moves.", 1))
-    found = d.stale(demo, tmp_path / "out")
-    assert len(found) == 1 and found[0].startswith("x's motion block: line 3: "), found
-    readme.write_text(readme.read_text().replace("It moves.", "The pattern moves.", 1))
-    loop.unlink()
-    assert d.stale(demo, tmp_path / "out") == [f"x's {motion.LOOP_NAME} is not committed"]
-    (readme.parent / "screen.png").unlink()
-    assert d.stale(demo, tmp_path / "out") == ["x's screen.png is not this run's capture",
-                                               f"x's {motion.LOOP_NAME} is not committed"]
-
-
-@needs_loop_programs
-def test_a_loop_that_cuts_its_frames_cuts_the_still_beside_it_and_stale_holds_it(
-        tmp_path: Path, log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A capture twice the size of 2 x 1 frames whose loop keeps the right pixel: the still is
-    that pixel's block shown at 4:3, and it stays this run's capture for `stale`."""
-    big = png.encode(png.enlarged(png.Raster(2, 1, bytes((1, 2, 3, 4, 5, 6))), 2))
-
-    def drawn(run: d.Run) -> dict[str, Any]:
-        (run.dir / "big.png").write_bytes(big)
-        return {}
-
-    demo = _moment_demo(tmp_path, capture=lambda run: run.dir / "big.png")
-    demo = d.Demo(**{**demo.__dict__, "steps": [
-        *demo.steps[:-1], d.Step("end", "close", drawn, lambda reply, run: "closed")]})
-    built = motion.build
-    monkeypatch.setattr(motion, "build", lambda cuts, work, **_: dataclasses.replace(
-        built(cuts, work), kept=motion.Box(1, 0, 1, 1, (2, 1))))
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    still = _readme(demo).with_name("screen.png")
-    assert png.decode(still.read_bytes()) == png.Raster(2, 3, bytes((4, 5, 6)) * 6), \
-        "the pixel's 2 x 2 block, its rows stretched to show the 4 x 2 capture at 4:3"
-    assert d.stale(demo, tmp_path / "out") == []
-    still.write_bytes(png.encode(png.Raster(2, 3, bytes((7, 7, 7)) * 6)))
-    assert d.stale(demo, tmp_path / "out") == ["x's screen.png is not this run's capture"]
 
 
 @needs_loop_programs
@@ -729,25 +640,20 @@ def test_a_still_that_cannot_be_cut_as_its_loop_leaves_every_file_as_it_was(
     built = motion.build
     monkeypatch.setattr(motion, "build", lambda cuts, work, **_: dataclasses.replace(
         built(cuts, work), kept=motion.Box(0, 0, 2, 1, (3, 1))))
-    before = _readme(demo).read_text()
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_INVALID
-    assert _readme(demo).read_text() == before
-    assert not (_readme(demo).parent / "screen.png").exists()
-    assert not (_readme(demo).parent / d.FULL_NAME).exists()
-    assert not (_readme(demo).parent / motion.LOOP_NAME).exists()
+    assert _run(demo, tmp_path, "--update") == verdict.EXIT_INVALID
+    assert not (_folder(demo) / "screen.png").exists()
+    assert not (_folder(demo) / d.FULL_NAME).exists()
+    assert not (_folder(demo) / motion.LOOP_NAME).exists()
 
 
 @pytest.mark.parametrize(("moments", "kw", "why"), [
-    ((d.Moment("shot", "nope", "It moves."),), {}, r"names \['nope'\], which is no step"),
-    ((d.Moment("boot", "film", "It moves."),), {}, "is a recording, so it shows what followed"),
-    ((d.Moment("boot", "shot", "It moves."),), {}, "and the demo's `video`"),
-    ((d.Moment("shot", "boot", "It moves."),), {"video": lambda run: run.dir},
+    ((d.Moment("shot", "nope"),), {}, r"names \['nope'\], which is no step"),
+    ((d.Moment("boot", "film"),), {}, "is a recording, so it shows what followed"),
+    ((d.Moment("boot", "shot"),), {}, "and the demo's `video`"),
+    ((d.Moment("shot", "boot"),), {"video": lambda run: run.dir},
      "needs 'boot' after 'shot'"),
-    ((d.Moment("shot", "film", "It moves. Twice."),), {}, "its caption is one sentence"),
-    ((d.Moment("shot", "film", ""),), {}, "its caption is one sentence"),
-    ((d.Moment("shot", "film", "It moves.", skip=-1),), {}, "neither is negative"),
-    ((d.Moment("shot", "film", "It moves."),), {"alt": " "}, "does not say what moves"),
-    ((d.Moment("shot", "film", "It moves."),) * 6, {}, "a loop shows at most 5"),
+    ((d.Moment("shot", "film", skip=-1),), {}, "neither is negative"),
+    ((d.Moment("shot", "film"),) * 6, {}, "a loop shows at most 5"),
 ])
 def test_a_moment_the_demo_s_steps_cannot_give_is_refused_before_a_call(
         tmp_path: Path, log: Path, moments: tuple[d.Moment, ...], kw: dict[str, Any],
@@ -756,65 +662,6 @@ def test_a_moment_the_demo_s_steps_cannot_give_is_refused_before_a_call(
         d.main(_moment_demo(tmp_path, moments=moments, **kw),
                ["--transcript", str(tmp_path / "t.md")])
     assert _calls(log) == []
-
-
-@pytest.mark.parametrize(("step", "demo"), [
-    ({"value": "varies here"}, {}), ({}, {"value": "the host's"}), ({}, {})])
-def test_an_example_that_shows_a_field_its_run_hides_is_refused_before_a_call(
-        tmp_path: Path, log: Path, step: dict[str, str], demo: dict[str, str]) -> None:
-    """A page would print `<volatile>` where it promised a value; `pid` is hidden in every demo."""
-    shown = ("value",) if step or demo else ("pid",)
-    steps = [d.Step("boot", "start", {}, _said("value"), ask="Start it.", title="Start",
-                    reads="It starts.", shown=shown, volatile=step)]
-    hidden = shown[0]
-    with pytest.raises(ValueError, match=rf"step boot: its example shows \['{hidden}'\], which "
-                                         "the transcript hides"):
-        d.main(_demo(tmp_path, steps, volatile=demo), ["--transcript", str(tmp_path / "t.md")])
-    assert _calls(log) == []
-
-
-@pytest.mark.parametrize("shown", [("width", "sha256"), ("bytes",)])
-def test_an_example_that_shows_a_written_pictures_digest_fails_its_step(
-        tmp_path: Path, log: Path, capsys: pytest.CaptureFixture[str],
-        shown: tuple[str, ...]) -> None:
-    """A written picture's size and digest are hidden by the reply's shape, which no declaration
-    names: the page would print `<volatile>` where it promised a value."""
-    steps = [d.Step("boot", "start", {}, _said("value")),
-             d.Step("shot", "snap", lambda run: {"dest": run.dir / "s.png"},
-                    lambda reply, run: "a picture", ask="Take a picture.", title="Shoot",
-                    reads="It writes the picture.", shown=shown),
-             d.Step("end", "close", {}, lambda reply, run: "closed")]
-    assert _run(_demo(tmp_path, steps), tmp_path) == verdict.EXIT_FAIL
-    said = capsys.readouterr().out
-    assert f"FAIL shot: the example shows {sorted(set(shown) - {'width'})}, which the " \
-           "transcript hides in a written picture" in said, said
-
-
-def test_a_written_picture_inside_a_shown_field_is_found_and_other_fields_pass() -> None:
-    shot = {"path": "/x/shot.png", "sha256": "0" * 64, "bytes": 9, "width": 1}
-    with pytest.raises(ValueError, match=r"shows \['bytes', 'sha256'\]"):
-        d._shows_no_picture_bytes({"shots": [{"kept": shot}]}, ("shots",))
-    d._shows_no_picture_bytes({"shots": [{"kept": shot}], "n": 1}, ("n",))
-    d._shows_no_picture_bytes({"sha256": "1", "path": "/x/a.txt"}, ("sha256",))
-
-
-def test_a_lead_that_answers_with_a_written_pictures_digest_fails_its_step(
-        tmp_path: Path, log: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    front = tmp_path / "README.md"
-    front.write_text(LEAD_FRONT.format(begin=d.lead_begin("x"), end=d.lead_end("x")),
-                     encoding="utf-8")
-    steps = [d.Step("boot", "start", {}, _said("value")),
-             d.Step("shot", "snap", lambda run: {"dest": run.dir / "s.png"},
-                    lambda reply, run: "a picture"),
-             _film(), d.Step("end", "close", {}, lambda reply, run: "closed")]
-    lead = d.Lead(front=front, step="shot", ask="Take one.", caption="A picture taken.",
-                  answer=("sha256",))
-    demo = _demo(tmp_path, steps, lead=lead, alt="A test pattern moving",
-                 moments=(d.Moment("shot", "film", "The pattern moves."),))
-    assert _run(demo, tmp_path) == verdict.EXIT_FAIL
-    said = capsys.readouterr().out
-    assert "FAIL shot: the example shows ['sha256'], which the transcript hides in a written " \
-           "picture" in said, said
 
 
 def test_two_steps_of_one_name_are_refused_before_a_call(tmp_path: Path, log: Path) -> None:
@@ -844,14 +691,14 @@ def test_a_moment_between_two_steps_is_cut_from_the_session_s_video_by_the_repli
     so the stretch after frame 190 begins at the video's frame 190, the second file's 70."""
     folder = _session_video(tmp_path)
     demo = _moment_demo(tmp_path, video=lambda run: folder, moments=(
-        d.Moment("boot", "shot", "It moves."),
-        d.Moment("boot", "shot", "It moves on.", skip=6, frames=20)))
+        d.Moment("boot", "shot"),
+        d.Moment("boot", "shot", skip=6, frames=20)))
     run = d.Run(dir=tmp_path, replies=_replies(
         boot={"frame": 190}, shot={"ran": [{"reply": {"frame": 200}}, {"reply": {"frame": 220}}]},
         film={"note": "counts none"}, end={"frame": 240}))
     assert d.cuts(demo, run) == [motion.Cut(folder / "x_001.avi", 70, 30),
                                  motion.Cut(folder / "x_001.avi", 76, 20)]
-    still = d.Demo(**{**demo.__dict__, "moments": (d.Moment("shot", "end", "It moves."),)})
+    still = d.Demo(**{**demo.__dict__, "moments": (d.Moment("shot", "end"),)})
     assert d.cuts(still, d.Run(dir=tmp_path, replies=_replies(
         boot={"frame": 190}, shot={"read": "a step that moved nothing"}, film={"frame": 240},
         end={"note": "nor this one"}))) == [motion.Cut(folder / "x_001.avi", 70, 50)], \
@@ -862,7 +709,7 @@ def test_a_reply_that_names_the_frame_it_ended_at_places_a_moment_as_one_that_co
         tmp_path: Path) -> None:
     folder = _session_video(tmp_path)
     demo = _moment_demo(tmp_path, video=lambda run: folder,
-                        moments=(d.Moment("boot", "shot", "It moves."),))
+                        moments=(d.Moment("boot", "shot"),))
     run = d.Run(dir=tmp_path, replies=_replies(
         boot={"frame_before": 180, "frame_after": 190}, shot={"frame_before": 190,
                                                               "frame_after": 220},
@@ -883,7 +730,7 @@ def test_a_moment_the_session_s_video_does_not_hold_is_invalid(
         tmp_path: Path, frames: dict[str, Any], why: str) -> None:
     folder = _session_video(tmp_path)
     demo = _moment_demo(tmp_path, video=lambda run: folder,
-                        moments=(d.Moment("boot", "shot", "It moves."),))
+                        moments=(d.Moment("boot", "shot"),))
     with pytest.raises(verdict.Invalid, match=why):
         d.cuts(demo, d.Run(dir=tmp_path, replies=_replies(**frames)))
     empty = tmp_path / "none"
@@ -894,7 +741,7 @@ def test_a_moment_the_session_s_video_does_not_hold_is_invalid(
 
 
 def test_a_moment_between_two_steps_of_a_demo_with_no_video_is_invalid(tmp_path: Path) -> None:
-    demo = _moment_demo(tmp_path, moments=(d.Moment("boot", "shot", "It moves."),))
+    demo = _moment_demo(tmp_path, moments=(d.Moment("boot", "shot"),))
     with pytest.raises(verdict.Invalid, match="the demo x names no `video` for its moments"):
         d.cuts(demo, d.Run(dir=tmp_path, replies=_replies(boot={"frame": 1}, shot={"frame": 2})))
 
@@ -904,31 +751,20 @@ def test_a_moment_longer_than_its_stretch_is_invalid_and_one_with_a_skip_ends_wi
     folder = _session_video(tmp_path)
     replies = _replies(boot={"frame": 190}, shot={"frame": 220}, end={"frame": 240})
     long = _moment_demo(tmp_path, video=lambda run: folder,
-                        moments=(d.Moment("boot", "shot", "It moves.", skip=6, frames=40),))
+                        moments=(d.Moment("boot", "shot", skip=6, frames=40),))
     with pytest.raises(verdict.Invalid, match="shows frames 6 to 45 of a stretch of 30"):
         d.cuts(long, d.Run(dir=tmp_path, replies=replies))
-    whole = d.Demo(**{**long.__dict__, "moments": (d.Moment("boot", "shot", "It moves.", skip=6),)})
+    whole = d.Demo(**{**long.__dict__, "moments": (d.Moment("boot", "shot", skip=6),)})
     assert d.cuts(whole, d.Run(dir=tmp_path, replies=replies)) == [
         motion.Cut(folder / "x_001.avi", 76, 24)]
     film = {"film": {"path": str(FIXTURE_AVI), "avi_frames": FIXTURE_FRAMES}}
-    skipped = _moment_demo(tmp_path, moments=(d.Moment("shot", "film", "It moves.", skip=10),))
+    skipped = _moment_demo(tmp_path, moments=(d.Moment("shot", "film", skip=10),))
     assert d.cuts(skipped, d.Run(dir=tmp_path, replies=_replies(**film))) == [
         motion.Cut(FIXTURE_AVI, 10, FIXTURE_FRAMES - 10)]
-    past = _moment_demo(tmp_path, moments=(d.Moment("shot", "film", "It moves.", skip=10,
+    past = _moment_demo(tmp_path, moments=(d.Moment("shot", "film", skip=10,
                                                     frames=FIXTURE_FRAMES),))
     with pytest.raises(verdict.Invalid, match="shows frames 10 to 129 of a stretch of 120"):
         d.cuts(past, d.Run(dir=tmp_path, replies=_replies(**film)))
-
-
-def test_the_motion_block_s_alt_is_written_as_an_attribute(tmp_path: Path) -> None:
-    demo = _moment_demo(tmp_path, alt='A "ball" & a <paddle>')
-    block = d.motion_block(demo, [1000])
-    assert 'alt="A &quot;ball&quot; &amp; a &lt;paddle&gt;"></picture>' in block
-    picture, _, rest = block.partition("\n")
-    assert picture.startswith('<p align="center"><picture><source media="(prefers-reduced-motion:'
-                              ' reduce)" srcset="screen.png"><img src="loop.webp" ') \
-        and picture.endswith("</picture></p>"), "the picture is not centred on its own line"
-    assert rest.startswith("\n1. The pattern moves.\n"), "the moments are not under the picture"
 
 
 def test_a_recording_is_given_the_seconds_a_slow_host_needs() -> None:
@@ -938,7 +774,7 @@ def test_a_recording_is_given_the_seconds_a_slow_host_needs() -> None:
 
 
 def test_a_moment_that_skips_its_whole_stretch_is_invalid(tmp_path: Path) -> None:
-    demo = _moment_demo(tmp_path, moments=(d.Moment("shot", "film", "It moves.",
+    demo = _moment_demo(tmp_path, moments=(d.Moment("shot", "film",
                                                     skip=FIXTURE_FRAMES),))
     run = d.Run(dir=tmp_path, replies=_replies(film={"path": str(FIXTURE_AVI),
                                                      "avi_frames": FIXTURE_FRAMES}))
@@ -946,112 +782,21 @@ def test_a_moment_that_skips_its_whole_stretch_is_invalid(tmp_path: Path) -> Non
         d.cuts(demo, run)
 
 
-def test_the_block_carries_the_steps_to_try_each_in_the_one_shape(
-        tmp_path: Path, log: Path) -> None:
-    demo = _demo(tmp_path)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    block = d.block_of(_readme(demo).read_text())
-    first, second = block.split("### 2. ")
-    assert first.startswith("### 1. Start it\n\nAsk:\n\n> Start the machine with the value 7.\n\n"
-                            "Call:\n\n```text\nstart(value=7)\n```\n\n"), first
-    fields = len(_calls(log)[0])
-    assert f'Reply, 1 of {fields} fields:\n\n```json\n{{\n  "value": 7\n}}\n```\n\n' \
-        "The reply says where the machine stands.\n\n" \
-        "<details><summary>The whole reply</summary>" in first, first
-    assert '"pid": "<volatile>"' in first, "the whole reply is the normalised one"
-    assert second.startswith("Read it back\n\nAsk:\n\n> Read the value back.\n\n") \
-        and '"summary": "read"' in second, second
-    assert "picture(" not in block and "close(" not in block, "only the steps with an ask"
-    assert (_readme(demo).parent / d.FULL_NAME).read_text() == _norm(tmp_path)
-    assert _norm(tmp_path).startswith(
-        "Every call of the run with its reply, in order: 4 calls. `<volatile>` stands for a "
-        "value that changes from run to run, and `<host>` for one this host decides.\n\n"
-        "**1. `start`**: OK boot: value 7")
-
-
-@pytest.mark.parametrize(("asks", "said"), [(0, "0 steps"), (1, "1 step"), (5, "5 steps")])
-def test_a_readme_offers_two_to_four_steps_to_try_or_nothing_runs(
-        tmp_path: Path, log: Path, capsys: pytest.CaptureFixture[str], asks: int,
-        said: str) -> None:
-    steps = [d.Step(f"look {n}", "read", {}, _said("value"), ask="Read the value.",
-                    title="Read it", reads="It is the value.") if n < asks else
-             d.Step(f"look {n}", "read", {}, _said("value")) for n in range(5)]
-    assert _run(_demo(tmp_path, steps), tmp_path, "--update-readme") == verdict.EXIT_INVALID
-    assert f"INVALID: the demo x marks {said} with an `ask`, and a README offers 2 to 4 to " \
-        "try" in capsys.readouterr().out
-    assert _calls(log) == []
-
-
-def test_stale_reads_the_committed_whole_run(tmp_path: Path, log: Path) -> None:
-    demo = _demo(tmp_path)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    assert d.stale(demo, tmp_path / "out") == []
-    whole = _readme(demo).parent / d.FULL_NAME
-    whole.write_text(whole.read_text().replace("value 7", "value 8", 1))
-    found = d.stale(demo, tmp_path / "out")
-    assert len(found) == 1 and found[0].startswith(f"x's {d.FULL_NAME}: line "), found
-    whole.unlink()
-    assert d.stale(demo, tmp_path / "out") == [f"x's {d.FULL_NAME} is not committed"]
-
-
-def test_stale_names_what_a_run_did_not_write_and_does_not_raise(
-        tmp_path: Path, log: Path) -> None:
-    demo = _demo(tmp_path)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    (tmp_path / "out" / "transcript-examples.md").unlink()
-    (tmp_path / "out" / "transcript-normalised.md").unlink()
-    found = d.stale(demo, tmp_path / "out")
-    assert len(found) == 1 and "wrote no" in found[0] \
-        and "transcript-examples.md" in found[0], found
-
-
-@pytest.mark.parametrize(("fields", "why"), [
-    ({"ask": "word " * 26, "reads": "It reads."}, "`ask` is 26 words, and an ask is 1 to 25"),
-    ({"ask": "", "reads": "It reads."}, "`ask` is 0 words"),
-    ({"ask": "Read it.", "reads": ""}, "`reads` is 0 words"),
-    ({"ask": "Read it.", "reads": "One. Two. Three."}, "`reads` is 3 words in 3 sentences"),
-    ({"ask": "Read it.", "reads": "word " * 41}, "`reads` is 41 words in 1 sentences"),
-    ({"title": "A title and nothing to ask"}, "`ask` is 0 words"),
-    ({"ask": "Read it.", "reads": "It reads."}, "an example carries a `title`"),
-])
-def test_an_example_past_its_limits_is_refused_before_a_call(
-        tmp_path: Path, log: Path, fields: dict[str, str], why: str) -> None:
-    demo = _demo(tmp_path, [d.Step("boot", "start", {}, _said("value"),
-                                   ask=fields.get("ask", ""), title=fields.get("title", ""),
-                                   reads=fields.get("reads", ""))])
-    with pytest.raises(ValueError, match=f"step boot: {why}"):
-        d.main(demo, ["--transcript", str(tmp_path / "t.md")])
-    assert _calls(log) == []
-
-
-@pytest.mark.parametrize("readme", ["no markers\n", f"{d.BEGIN}\n{d.BEGIN}\n{d.END}\n",
-                                    f"{d.BEGIN}\n{d.END}\n{d.END}\n", f"{d.END}\n{d.BEGIN}\n"])
-def test_markers_not_there_once_are_invalid_and_write_nothing(
-        tmp_path: Path, log: Path, readme: str) -> None:
-    demo = _demo(tmp_path)
-    _readme(demo).write_text(readme)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_INVALID
-    assert _readme(demo).read_text() == readme
-    assert not (_readme(demo).parent / "screen.png").exists()
-    assert _calls(log) == [], "the server ran although the README could not take the block"
-
-
-def test_a_failed_run_leaves_the_readme_as_it_was(tmp_path: Path, log: Path) -> None:
+def test_a_failed_run_commits_nothing(tmp_path: Path, log: Path) -> None:
     demo = _demo(tmp_path, [*_demo(tmp_path).steps[:2],
                             d.Step("no", "refuse", {}, lambda reply, run: "")])
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_FAIL
-    assert _readme(demo).read_text() == README
+    assert _run(demo, tmp_path, "--update") == verdict.EXIT_FAIL
+    assert not (_folder(demo) / d.FULL_NAME).exists()
 
 
-def test_a_capture_this_run_did_not_write_leaves_the_readme_as_it_was(
+def test_a_capture_this_run_did_not_write_commits_nothing(
         tmp_path: Path, log: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """A picture an earlier run left at the capture's path is not this run's picture."""
     _shot(tmp_path).parent.mkdir(parents=True)
     _shot(tmp_path).write_bytes(b"an old picture")
     demo = _demo(tmp_path, [*_demo(tmp_path).steps[:2]])
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_INVALID
-    assert _readme(demo).read_text() == README
-    assert not (_readme(demo).parent / "screen.png").exists()
+    assert _run(demo, tmp_path, "--update") == verdict.EXIT_INVALID
+    assert not (_folder(demo) / "screen.png").exists()
     assert "INVALID: the capture" in capsys.readouterr().out
 
 
@@ -1108,10 +853,9 @@ def test_a_key_a_reply_carries_only_sometimes_is_dropped_whether_it_came_or_not(
     assert landed in (tmp_path / "out" / "transcript.md").read_text(), "the run never sent it"
     assert came == normalised(optional, "") and '"note"' not in came
     assert normalised({}, landed) != normalised({}, ""), "the control could not tell them apart"
-    for bad, why in (({"note"}, "not a mapping"), ({"value": "x"}, "shows it")):
-        with pytest.raises(ValueError, match=why):
-            d.main(_demo(tmp_path, [d.Step("s", "start", {}, _said("value"), shown=("value",),
-                                           optional=bad)]), [])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="not a mapping"):
+        d.main(_demo(tmp_path, [d.Step("s", "start", {}, _said("value"),
+                                       optional={"note"})]), [])  # type: ignore[arg-type]
 
 
 def test_a_host_argument_is_hidden_and_the_demos_own_are_not(tmp_path: Path, log: Path) -> None:
@@ -1162,422 +906,23 @@ def test_a_text_only_reply_is_still_read(
     assert d._document("not json") == {"text": "not json"}
 
 
+def test_a_block_whose_end_comes_before_its_begin_is_invalid() -> None:
+    with pytest.raises(verdict.Invalid, match="<<end comes before <<begin"):
+        d.block_of("<<end\n<<begin", "<<begin", "<<end")
+
+
 def test_first_difference_names_the_line() -> None:
-    assert d.first_difference("a\nb", "a\nb") == ""
-    assert d.first_difference("a\nb", "a\nc") == "line 2: the README has 'b', the run has 'c'"
-    assert d.first_difference("a", "a\nb") == "line 2: the README has 1, the run 2"
+    sides = ("the file", "the run")
+    assert d.first_difference("a\nb", "a\nb", sides) == ""
+    assert d.first_difference("a\nb", "a\nc", sides) == "line 2: the file has 'b', the run has 'c'"
+    assert d.first_difference("a", "a\nb", sides) == "line 2: the file has 1, the run 2"
 
 
-START_SHOWN = ("value", "binary", "where")
-FRONT = "# The server\n\nWhy.\n\n{begin}\nold flow\n{end}\n\nMore why.\n"
-
-
-def _front(tmp_path: Path) -> Path:
-    path = tmp_path / "README.md"
-    path.write_text(FRONT.format(begin=d.flow_begin("x"), end=d.flow_end("x")), encoding="utf-8")
-    return path
-
-
-def _shown_demo(tmp_path: Path) -> d.Demo:
-    return _demo(tmp_path, front=_front(tmp_path))
-
-
-def test_update_readme_writes_the_shown_steps_into_the_front_door_between_its_prose(
+def test_update_on_a_demo_with_no_folder_is_invalid_and_runs_nothing(
         tmp_path: Path, log: Path) -> None:
-    demo = _shown_demo(tmp_path)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    assert demo.front is not None
-    text = demo.front.read_text()
-    assert text.startswith("# The server\n\nWhy.\n\n") and text.endswith("\n\nMore why.\n"), text
-    flow = text[text.index(d.flow_begin("x")):text.index(d.flow_end("x"))]
-    assert "```text\nread()\n```" in flow and '"value": 7' in flow, flow
-    assert "#### 1. Start it\n" in flow and "> Read the value back." in flow, flow
-    assert "picture(" not in flow and "close(" not in flow, "only the steps with an ask"
-    assert "The whole reply" not in flow, "the front door carries no whole reply"
-    assert d.flow_drift(demo.front, "x", tmp_path / "out" / "transcript-flow.md") == ""
-
-
-def test_a_flow_that_departs_from_the_run_is_drift_naming_the_line(
-        tmp_path: Path, log: Path) -> None:
-    demo = _shown_demo(tmp_path)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    assert demo.front is not None
-    demo.front.write_text(demo.front.read_text().replace('"value": 7', '"value": 8'))
-    assert d.flow_drift(demo.front, "x", tmp_path / "out" / "transcript-flow.md").startswith(
-        "line ")
-
-
-def test_a_front_door_without_its_flow_markers_is_invalid_and_runs_nothing(
-        tmp_path: Path, log: Path) -> None:
-    demo = _shown_demo(tmp_path)
-    assert demo.front is not None
-    demo.front.write_text("# The server\n")
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_INVALID
-    assert demo.front.read_text() == "# The server\n" and _calls(log) == []
-
-
-LEAD_FRONT = "# The server\n\n**What it does.**\n\n{begin}\nold lead\n{end}\n\n## Install\n"
-
-
-def _lead_demo(tmp_path: Path, **kw: Any) -> d.Demo:
-    """The demo with a moment, opening its repository's README with its loop and its `shot`."""
-    front = tmp_path / "README.md"
-    front.write_text(LEAD_FRONT.format(begin=d.lead_begin("x"), end=d.lead_end("x")),
-                     encoding="utf-8")
-    fields: dict[str, Any] = {"front": front, "step": "boot",
-                              "ask": "Start the machine with `value` 7 & tell me <where>.",
-                              "caption": "A pattern, moved by `record`.",
-                              "answer": ("value", "summary")}
-    fields.update(kw)
-    return _moment_demo(tmp_path, lead=d.Lead(**fields))
-
-
-@needs_loop_programs
-def test_update_readme_opens_the_front_door_with_the_loop_and_one_exchange_of_the_run(
-        tmp_path: Path, log: Path) -> None:
-    demo = _lead_demo(tmp_path)
-    assert demo.lead is not None
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    text = demo.lead.front.read_text()
-    assert text.startswith("# The server\n\n**What it does.**\n\n") \
-        and text.endswith("\n\n## Install\n"), text
-    block = d.block_of(text, d.lead_begin("x"), d.lead_end("x"))
-    assert block == (tmp_path / "out" / "transcript-lead.md").read_text().strip("\n")
-    assert block.splitlines() == [
-        '<p align="center"><a href="demos/x/"><picture><source media="(prefers-reduced-motion: '
-        'reduce)" srcset="demos/x/screen.png"><img src="demos/x/loop.webp" alt="A test pattern '
-        'moving"></picture></a></p>',
-        '<p align="center"><em>A pattern, moved by <code>record</code>.</em></p>',
-        "",
-        '<table align="center">',
-        '<tr><th align="left">You ask</th><td>Start the machine with <code>value</code> 7 &amp; '
-        "tell me &lt;where&gt;.</td></tr>",
-        '<tr><th align="left">Your client calls</th><td><code>start(value=7)</code></td></tr>',
-        '<tr><th align="left">SCRY answers</th><td><code>{"value": 7, "summary": "started"}'
-        "</code></td></tr>",
-        "</table>"], block
-    assert d.stale(demo, tmp_path / "out") == []
-    learning = _lead_demo(tmp_path, learns=True)
-    assert _run(learning, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    rows = d.block_of(demo.lead.front.read_text(), d.lead_begin("x"), d.lead_end("x"))
-    assert rows.splitlines()[-2:] == [
-        '<tr><th align="left">Your client learns</th><td>value 7</td></tr>', "</table>"], \
-        "the check's own reading of the reply is not the last row"
-    demo.lead.front.write_text(text.replace('"value": 7,', '"value": 8,'))
-    found = d.stale(demo, tmp_path / "out")
-    assert len(found) == 1 and found[0].startswith("the README's x lead: line 7: "), found
-
-
-#: A lead's declaration that cannot be given, with what its refusal says.
-LEAD_REFUSED: list[tuple[dict[str, Any], str]] = [
-    ({"step": "nope"}, "its lead names the step 'nope', which is no step of it"),
-    ({"answer": ("pid",)}, r"its lead answers with \['pid'\], which the transcript hides"),
-    ({"answer": ()}, "its lead's `answer` is \\(\\), not a tuple of the reply's field names"),
-    ({"caption": "It moves. Twice."}, "its lead's caption is one sentence of at most 25 words"),
-    ({"caption": " "}, "its lead's caption is one sentence"),
-    ({"ask": "word " * 26}, "its lead's `ask` is 26 words, and an ask is 1 to 25"),
-    ({"ask": " "}, "its lead's `ask` is 0 words, and an ask is 1 to 25"),
-    ({"answer": "summary"}, "its lead's `answer` is 'summary', not a tuple of the reply's"),
-    ({"moments": ()}, "opens a README with its loop, and it declares no moment"),
-    ({"readme": None}, "opens a README with its loop, and it declares no moment or no page"),
-]
-
-
-@pytest.mark.parametrize(("kw", "why"), LEAD_REFUSED)
-def test_a_lead_the_demo_cannot_give_is_refused_before_a_call(
-        tmp_path: Path, log: Path, kw: dict[str, Any], why: str) -> None:
-    of_the_demo: dict[str, Any] = {key: kw.pop(key) for key in ("moments", "readme")
-                                   if key in kw}
-    demo = _lead_demo(tmp_path, **kw)
-    fields: dict[str, Any] = {**demo.__dict__, **of_the_demo}
-    demo = d.Demo(**fields)
-    with pytest.raises(ValueError, match=why):
-        d.main(demo, ["--transcript", str(tmp_path / "t.md")])
+    demo = _demo(tmp_path, folder=None)
+    assert _run(demo, tmp_path, "--update") == verdict.EXIT_INVALID
     assert _calls(log) == []
-
-
-@pytest.mark.parametrize("where", ["step.volatile", "step.optional", "demo.volatile"])
-def test_a_lead_answer_hidden_or_dropped_anywhere_is_refused_before_a_call(
-        tmp_path: Path, log: Path, where: str) -> None:
-    demo = _lead_demo(tmp_path, answer=("value",))
-    reason = {"value": "it differs between runs"}
-    boot = d.Step(**{**demo.steps[0].__dict__, "shown": ("summary",)})
-    if where == "demo.volatile":
-        demo = d.Demo(**{**demo.__dict__, "steps": [boot, *demo.steps[1:]], "volatile": reason})
-    else:
-        boot = d.Step(**{**boot.__dict__, where.split(".")[1]: reason})
-        demo = d.Demo(**{**demo.__dict__, "steps": [boot, *demo.steps[1:]]})
-    with pytest.raises(ValueError, match=r"its lead answers with \['value'\], which the "
-                                         "transcript hides as the host's or drops"):
-        d.main(demo, ["--transcript", str(tmp_path / "t.md")])
-    assert _calls(log) == []
-
-
-def test_a_lead_that_opens_the_demo_s_own_page_is_refused_before_a_call(
-        tmp_path: Path, log: Path) -> None:
-    page = tmp_path / "demos" / "x" / "README.md"
-    with pytest.raises(ValueError, match="its lead opens the demo's own page"):
-        d.main(_lead_demo(tmp_path, front=page), ["--transcript", str(tmp_path / "t.md")])
-    assert _calls(log) == []
-
-
-@needs_loop_programs
-def test_a_flow_and_a_lead_in_one_readme_are_both_written(tmp_path: Path, log: Path) -> None:
-    front = tmp_path / "README.md"
-    demo = _lead_demo(tmp_path)
-    front.write_text(f"# The server\n\n{d.lead_begin('x')}\nold lead\n{d.lead_end('x')}\n\n"
-                     f"Between.\n\n{d.flow_begin('x')}\nold flow\n{d.flow_end('x')}\n\nAfter.\n")
-    demo = d.Demo(**{**demo.__dict__, "front": front})
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    text = front.read_text()
-    assert "old lead" not in text and "old flow" not in text, text
-    assert '<table align="center">' in d.block_of(text, d.lead_begin("x"), d.lead_end("x"))
-    assert "#### 1. Start it" in d.block_of(text, d.flow_begin("x"), d.flow_end("x"))
-    assert "\n\nBetween.\n\n" in text and text.endswith("\n\nAfter.\n"), text
-    assert d.stale(demo, tmp_path / "out") == []
-    (tmp_path / "out" / "transcript-lead.md").unlink()
-    assert d.stale(demo, tmp_path / "out") == [
-        f"x: the run in {tmp_path / 'out'} wrote no transcript-lead.md"]
-
-
-def test_a_lead_answer_is_judged_as_the_readme_spells_it(
-        tmp_path: Path, log: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """A path under the repository reads `/path/to/<name>/...` in a README: an answer too long
-    as this host spells it and short enough as the page does is an answer."""
-    root = str(tmp_path.resolve())
-    name = "b" * (example.COLUMNS - len(f"/path/to/{tmp_path.name}/"))
-    binary = f"{root}/{name}"
-    spelt = f"/path/to/{tmp_path.name}/{name}"
-    assert len(binary) > example.COLUMNS == len(spelt), "the case needs a root this long"
-    demo = _lead_demo(tmp_path, answer=("binary",))
-    steps = [d.Step("boot", "start", {"value": 7, "binary": binary}, _said("value"),
-                    ask="Start the machine.", title="Start it",
-                    reads="The reply says where it stands."), *demo.steps[1:]]
-    demo = d.Demo(**{**demo.__dict__, "steps": steps})
-    assert _run(demo, tmp_path) == verdict.EXIT_PASS, capsys.readouterr().out
-    assert f"<code>{spelt}</code>" in (tmp_path / "out" / "transcript-lead.md").read_text()
-
-
-def test_the_exchange_s_call_is_one_line_with_its_long_values_cut(
-        tmp_path: Path, log: Path) -> None:
-    """Whole, this call takes two lines, which a page's example may; a README's exchange gives
-    it one."""
-    start = {"value": 7, "binary": "b" * 70, "shared": True, "display": 1}
-    assert len(example.call_text("start", start).splitlines()) == 2
-    demo = _lead_demo(tmp_path, answer=("value",))
-    steps = [d.Step("boot", "start", start, _said("value"), ask="Start the machine.",
-                    title="Start it", reads="The reply says where it stands."), *demo.steps[1:]]
-    demo = d.Demo(**{**demo.__dict__, "steps": steps})
-    assert _run(demo, tmp_path) == verdict.EXIT_PASS
-    ends = d.LEAD_STRING_ENDS
-    cut = f'start(value=7, binary="{"b" * ends}…{"b" * ends}", shared=true, display=1)'
-    lead = (tmp_path / "out" / "transcript-lead.md").read_text(encoding="utf-8")
-    assert f"<td><code>{cut}</code></td>" in lead
-    assert ends < example.CALL_STRING_ENDS, "a phone wraps a call only between its arguments"
-    fits = {"value": 7, "binary": "b" * 30}
-    assert "…" not in example.call_text("start", fits, lines=1), "whole, it fits a line"
-    steps = [d.Step("boot", "start", fits, _said("value"), ask="Start the machine.",
-                    title="Start it", reads="The reply says where it stands."), *demo.steps[1:]]
-    assert _run(d.Demo(**{**demo.__dict__, "steps": steps}), tmp_path) == verdict.EXIT_PASS
-    assert f'<code>start(value=7, binary="{"b" * ends}…{"b" * ends}")</code>' in \
-        (tmp_path / "out" / "transcript-lead.md").read_text(encoding="utf-8"), \
-        "a phone cannot hold it whole"
-
-
-def test_narrow_cuts_a_long_string_wherever_the_call_holds_it() -> None:
-    ends = d.LEAD_STRING_ENDS
-    long, cut = "b" * 40, f"{'b' * ends}…{'b' * ends}"
-    assert d.narrow({"a": long, "n": 7, "keys": [long, ("F1", long)]}) == {
-        "a": cut, "n": 7, "keys": [cut, ["F1", cut]]}
-    assert d.narrow("short") == "short"
-
-
-def test_a_transcript_with_no_lead_has_no_answer_to_give(tmp_path: Path) -> None:
-    transcripts = d.Transcripts(d.Normaliser(tmp_path, Path("/home/nobody-here"), {}))
-    with pytest.raises(ValueError, match="step boot is no lead's"):
-        transcripts.answered(d.Step("boot", "start", {}, _said("value")),
-                             d.Reply({"status": "ok", "value": 7}))
-
-
-def test_a_lead_outside_the_folder_its_readme_opens_is_refused_before_a_call(
-        tmp_path: Path, log: Path) -> None:
-    elsewhere = tmp_path / "other" / "README.md"
-    elsewhere.parent.mkdir()
-    elsewhere.write_text("# Another repository\n")
-    with pytest.raises(ValueError, match="its lead opens .*README.md, and the demo's own page "
-                                         "is not under that folder"):
-        d.main(_lead_demo(tmp_path, front=elsewhere), ["--transcript", str(tmp_path / "t.md")])
-    assert _calls(log) == []
-
-
-def test_a_front_door_without_its_lead_markers_is_invalid_and_runs_nothing(
-        tmp_path: Path, log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(motion, "programs", lambda: {"ffmpeg": "ffmpeg", "img2webp": "img2webp"})
-    demo = _lead_demo(tmp_path)
-    assert demo.lead is not None
-    demo.lead.front.write_text("# The server\n")
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_INVALID
-    assert demo.lead.front.read_text() == "# The server\n" and _calls(log) == []
-
-
-@pytest.mark.parametrize(("answer", "why"), [
-    (("gone",), r"FAIL boot: the exchange answers with \['gone'\], which the reply does not"),
-    (("where", "binary"), "FAIL boot: the exchange's answer is .* characters on its one line"),
-])
-def test_a_lead_answer_the_reply_cannot_give_on_one_line_fails_the_step(
-        tmp_path: Path, log: Path, capsys: pytest.CaptureFixture[str], answer: tuple[str, ...],
-        why: str) -> None:
-    import re
-    demo = _lead_demo(tmp_path, answer=answer)
-    steps = [d.Step("boot", "start", {"value": 7, "binary": "b" * 120}, _said("value"),
-                    ask="Start the machine.", title="Start it",
-                    reads="The reply says where it stands."), *demo.steps[1:]]
-    demo = d.Demo(**{**demo.__dict__, "steps": steps})
-    assert _run(demo, tmp_path) == verdict.EXIT_FAIL
-    said = capsys.readouterr().out
-    assert re.search(why, said)
-    assert "DEMO x: 4 steps, 0 OK" in said and "ended in an error" not in said, \
-        f"the failed step did not end the run as a failed step does: {said}"
-    assert "**1. `start`**: FAIL boot: " in (tmp_path / "out" / "transcript.md").read_text()
-    assert not (tmp_path / "out" / "transcript-lead.md").exists(), "a failed step is no exchange"
-
-
-def _flow_of(tmp_path: Path, start: dict[str, Any]) -> str:
-    """The flow a run writes when its `start` step, with `start` as its arguments, is shown."""
-    demo = _demo(tmp_path, _asked(start, START_SHOWN), front=_front(tmp_path))
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    return (tmp_path / "out" / "transcript-flow.md").read_text(encoding="utf-8")
-
-
-def _asked(start: dict[str, Any], shown: tuple[str, ...]) -> list[d.Step]:
-    """Two steps to try: a `start` whose excerpt shows `shown`, and a picture."""
-    return [d.Step("boot", "start", start, _said("value"), options=True, shown=shown,
-                   ask="Start the machine.", title="Start it",
-                   reads="The reply says where it stands."),
-            d.Step("shot", "picture", lambda run: {"dest": run.dir / "shot.png"},
-                   lambda reply, run: "a picture", ask="Take a picture.", title="Take a picture",
-                   reads="`path` is the file the picture went to.")]
-
-
-def test_a_long_reply_is_shown_in_the_flow_abridged(tmp_path: Path, log: Path) -> None:
-    flow = _flow_of(tmp_path, {"value": 7, "binary": "x" * 1000})
-    call, reply = flow.split("Reply, 3 of ", 1)
-    assert example.ELIDED in reply and "x" * 61 not in reply, flow
-    assert "characters)" not in reply, "a cut value never counts what it left out"
-    assert f'binary="{"x" * 16}{example.ELIDED}{"x" * 16}"' in call, "a call's long value is cut"
-    assert all(len(line) <= example.COLUMNS for line in flow.splitlines()), flow
-
-
-def test_a_front_door_with_no_step_shown_is_a_declaration_error_and_runs_nothing(
-        tmp_path: Path, log: Path) -> None:
-    demo = _demo(tmp_path, [d.Step("boot", "start", {}, _said("value"))], front=_front(tmp_path))
-    with pytest.raises(ValueError, match="no step carries an `ask` to show there"):
-        _run(demo, tmp_path, "--update-readme")
-    assert _calls(log) == [], "the server ran for a front door it could not fill"
-
-
-def test_update_readme_on_a_demo_with_no_readme_is_invalid_and_runs_nothing(
-        tmp_path: Path, log: Path) -> None:
-    demo = _demo(tmp_path, readme=None)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_INVALID
-    assert _calls(log) == []
-
-
-def test_a_step_that_names_its_fields_shows_only_those_in_that_order(
-        tmp_path: Path, log: Path) -> None:
-    demo = _demo(tmp_path, _asked({"value": 7}, ("value", "summary")), front=_front(tmp_path))
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    flow = (tmp_path / "out" / "transcript-flow.md").read_text()
-    assert '```json\n{\n  "value": 7,\n  "summary": "started"\n}\n```' in flow, flow
-    assert '```json\n{\n  "summary": "picture"\n}\n```' in flow, "no field named shows the summary"
-
-
-def test_a_field_the_front_door_shows_and_the_reply_lacks_fails_the_step(
-        tmp_path: Path, log: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    demo = _demo(tmp_path, _asked({"value": 7}, ("value", "gone")), front=_front(tmp_path))
-    assert _run(demo, tmp_path) == verdict.EXIT_FAIL
-    assert "FAIL boot: the excerpt shows ['gone'], which the reply does not carry" \
-        in capsys.readouterr().out
-
-
-def test_a_shown_step_s_flow_is_the_normalised_reply(tmp_path: Path, log: Path) -> None:
-    flow = _flow_of(tmp_path, {"value": 7})
-    assert f'"where": "/path/to/{tmp_path.name}"' in flow and str(tmp_path) not in flow, flow
-
-
-def test_a_front_door_whose_markers_go_mid_run_leaves_both_readmes_as_they_were(
-        tmp_path: Path, log: Path) -> None:
-    front = _front(tmp_path)
-
-    def vanish(reply: d.Reply, run: d.Run) -> str:
-        front.write_text("# no markers now\n")
-        return "markers gone"
-
-    boot, shot = _asked({"value": 7}, START_SHOWN)
-    demo = _demo(tmp_path, [boot, d.Step(shot.name, shot.tool, shot.args, vanish, ask=shot.ask,
-                                         title=shot.title, reads=shot.reads)], front=front)
-    before = _readme(demo).read_text()
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_INVALID
-    assert _readme(demo).read_text() == before
-    assert not (_readme(demo).parent / "screen.png").exists()
-
-
-def test_a_run_that_writes_no_flow_leaves_no_earlier_flow_behind(
-        tmp_path: Path, log: Path) -> None:
-    demo = _shown_demo(tmp_path)
-    assert _run(demo, tmp_path) == verdict.EXIT_PASS
-    failing = _demo(tmp_path, [d.Step("no", "refuse", {}, lambda reply, run: "")],
-                    front=_front(tmp_path))
-    failing = d.Demo(**{**failing.__dict__, "steps": [
-        d.Step("no", "refuse", {}, lambda reply, run: "", shown=("status",),
-               ask="Ask for a refusal.", title="Be refused", reads="It refuses.")]})
-    _run(failing, tmp_path)
-    assert not (tmp_path / "out" / "transcript-flow.md").exists()
-
-
-def test_stale_names_each_way_a_demo_s_committed_files_depart_from_a_run(
-        tmp_path: Path, log: Path) -> None:
-    demo = _shown_demo(tmp_path)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    run_dir = tmp_path / "out"
-    assert d.stale(demo, run_dir) == []
-    assert demo.front is not None and demo.readme is not None
-    demo.front.write_text(demo.front.read_text().replace('"value": 7', '"value": 8'))
-    (demo.readme.parent / "screen.png").write_bytes(b"other")
-    found = d.stale(demo, run_dir)
-    assert len(found) == 2 and found[0].startswith("the front door's x flow: line "), found
-    assert found[1] == "x's screen.png is not this run's capture", found
-    readme = demo.readme
-    readme.write_text(readme.read_text().replace('"value": 7', '"value": 9', 1))
-    assert d.stale(demo, run_dir)[0].startswith("x's README: line "), d.stale(demo, run_dir)
-    bare = d.Demo(**{**demo.__dict__, "readme": None, "front": None,
-                     "steps": [d.Step("boot", "start", {}, _said("value"))]})
-    assert d.stale(bare, run_dir) == []
-
-
-def test_stale_takes_a_picture_compressed_another_way_as_this_run_s_capture(
-        tmp_path: Path, log: Path) -> None:
-    demo = _shown_demo(tmp_path)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    assert demo.readme is not None and demo.capture is not None
-    committed = demo.readme.parent / "screen.png"
-    raster = png.Raster(4, 2, bytes([0, 1, 2, 3, 3, 2, 1, 0]), ((0, 0, 0), (9, 9, 9), (7, 0, 0),
-                                                               (0, 7, 0)))
-    usual = png.encode(raster)
-    demo.capture(d.Run(dir=tmp_path / "out")).write_bytes(usual)
-    level = png.ZLIB_LEVEL
-    try:
-        png.ZLIB_LEVEL = 0  # another host's zlib: the same pixels in other bytes
-        other = png.encode(raster)
-    finally:
-        png.ZLIB_LEVEL = level
-    assert other != usual
-    committed.write_bytes(other)
-    assert d.stale(demo, tmp_path / "out") == []
-    flipped = bytes([raster.pixels[0] ^ 1]) + raster.pixels[1:]
-    committed.write_bytes(png.encode(png.Raster(raster.width, raster.height, flipped,
-                                                raster.palette)))
-    assert d.stale(demo, tmp_path / "out") == ["x's screen.png is not this run's capture"]
 
 
 def test_a_picture_s_size_and_digest_are_hidden_and_other_bytes_are_not(tmp_path: Path) -> None:
@@ -1608,21 +953,6 @@ def test_load_answers_the_demo_a_file_declares_without_running_it(tmp_path: Path
         d.load(file)
     with pytest.raises(TypeError, match="cannot be imported"):
         d.load(tmp_path / "demo.txt")
-
-
-def test_a_flow_spells_the_repository_as_an_absolute_placeholder(
-        tmp_path: Path, log: Path) -> None:
-    flow = _flow_of(tmp_path, {"value": 7, "binary": str(tmp_path / "bin" / "x")})
-    placed = json.dumps(f"/path/to/{tmp_path.name}/bin/x")
-    assert placed in flow and json.dumps("./bin/x") not in flow, flow
-
-
-@pytest.mark.parametrize("shown", ["value", True, ("value", 3)])
-def test_a_shown_that_is_not_a_tuple_of_field_names_is_refused_before_a_call(
-        tmp_path: Path, shown: object) -> None:
-    with pytest.raises(ValueError, match="`shown` is"):
-        d.main(_demo(tmp_path, [d.Step("s", "start", {}, _said("value"),
-                                       shown=shown)]), [])  # type: ignore[arg-type]
 
 
 def test_a_windows_path_under_the_root_is_spelt_with_forward_slashes() -> None:
@@ -1708,10 +1038,116 @@ def test_the_update_writes_the_loop_s_movie_with_its_sound(tmp_path: Path) -> No
     shown = (motion.Cut(FIXTURE_AVI, 0, FIXTURE_FRAMES),)
     built = motion.Built(data=b"the webp", cut_ms=(FIXTURE_MS,), lossless=True,
                          kept=motion.Box(0, 0, 8, 8, (8, 8)))
-    dest, data = d._movie_from(demo, run, _readme(demo), shown, built)
-    assert dest == _readme(demo).with_name(d.MOVIE_NAME) == tmp_path / "demos" / "x" / "loop.webm"
-    assert data[:4] == b"\x1aE\xdf\xa3", "a matroska header"  # webm
+    (dest, data), (original, whole) = d._movies_from(demo, run, _folder(demo), shown, built)
+    assert dest == _folder(demo) / d.MOVIE_NAME == tmp_path / "demos" / "x" / "loop.webm"
+    assert original == _folder(demo) / d.ORIGINAL_NAME
+    assert data[:4] == whole[:4] == b"\x1aE\xdf\xa3", "a matroska header"  # webm and mkv
     assert (run.dir / d.MOVIE_NAME).is_file(), "the movie was built in the run's own directory"
+
+
+@needs_loop_programs
+def test_the_original_keeps_every_frame_of_the_cuts_at_the_recording_s_own_size(
+        tmp_path: Path) -> None:
+    """Nothing is cropped, scaled or compressed away: the frames decode to the recording's own."""
+    source = _banded(tmp_path)
+    cut = motion.Cut(source, 0, 60)
+    built = motion.build((cut,), tmp_path / "loop")
+    sound = _sound(tmp_path / "capture.wav")
+    demo = _moment_demo(tmp_path, sound_path=lambda run: sound)
+    run = d.Run(dir=tmp_path / "out")
+    run.dir.mkdir()
+    _web, (dest, data) = d._movies_from(demo, run, _folder(demo), (cut,), built)
+    assert dest.name == d.ORIGINAL_NAME
+    original = tmp_path / d.ORIGINAL_NAME
+    original.write_bytes(data)
+    kept = _decoded(original, tmp_path / "original-frames")
+    cuts = _decoded(source, tmp_path / "source-frames")[:60]
+    assert [(p.width, p.height) for p in kept] == [(64, 48)] * 60
+    assert [p.rgb for p in kept] == [p.rgb for p in cuts], "a frame of the original differs"
+
+
+@needs_loop_programs
+def test_a_light_loop_s_canvas_does_not_size_the_movie(tmp_path: Path, log: Path) -> None:
+    """The canvas is the light loop's: the web movie keeps the size the page shows."""
+    sound = _sound(tmp_path / "capture.wav")
+    demo = _moment_demo(tmp_path, sound_path=lambda run: sound, canvas=(16, 12))
+    assert _run(demo, tmp_path, "--update") == verdict.EXIT_PASS
+    loop = _decoded(_folder(demo) / motion.LOOP_NAME, tmp_path / "loop-frames")
+    assert (loop[0].width, loop[0].height) == (16, 12)
+    box = motion.Box(0, 0, 8, 8, (8, 8))
+    columns, rows = box.display(motion.factor(box))
+    played = _decoded(_folder(demo) / d.MOVIE_NAME, tmp_path / "movie-frames")
+    assert {(p.width, p.height) for p in played} == {(len(columns), len(rows))}
+    assert len(columns) > 16, "the movie was fitted to the loop's canvas"
+
+
+def test_help_tells_what_the_demo_needs(tmp_path: Path,
+                                        capsys: pytest.CaptureFixture[str]) -> None:
+    about = "Needs a copy of the game in the folder --cwd names.\nThen run it."
+    with pytest.raises(SystemExit) as exc:
+        d.main(_demo(tmp_path, about=about), ["--help"])
+    assert exc.value.code == 0
+    said = capsys.readouterr().out
+    assert "Needs a copy of the game in the folder --cwd names.\nThen run it." in said
+
+
+@needs_loop_programs
+def test_a_movie_ffmpeg_cannot_write_is_invalid_naming_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = d.Run(dir=tmp_path / "out")
+    run.dir.mkdir()
+    demo = _demo(tmp_path, sound_path=lambda the_run: _sound(tmp_path / "capture.wav"))
+    shown = (motion.Cut(FIXTURE_AVI, 0, FIXTURE_FRAMES),)
+    built = motion.Built(data=b"", cut_ms=(FIXTURE_MS,), lossless=True,
+                         kept=motion.Box(0, 0, 8, 8, (8, 8)))
+    monkeypatch.setattr(d, "original_argv", lambda *a, **k: [sys.executable, "-c", "pass"])
+    with pytest.raises(verdict.Invalid, match=r"ffmpeg could not write original\.mkv"):
+        d._movies_from(demo, run, _folder(demo), shown, built)
+
+
+@needs_loop_programs
+def test_update_without_moments_writes_the_transcript_and_the_picture_only(
+        tmp_path: Path, log: Path) -> None:
+    demo = _demo(tmp_path)
+    assert _run(demo, tmp_path, "--update") == verdict.EXIT_PASS
+    assert sorted(f.name for f in _folder(demo).iterdir()) == ["TRANSCRIPT.md", "screen.png"]
+
+
+def _doubled(source: Path, dest: Path) -> Path:
+    """`source` as an emulator that doubles every pixel records it."""
+    done = subprocess.run(
+        [motion.programs()["ffmpeg"], "-v", "error", "-y", "-i", str(source), "-vf",
+         "scale=iw*2:ih*2:flags=neighbor", "-c:v", "ffv1", str(dest)],
+        capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return dest
+
+
+@needs_loop_programs
+@pytest.mark.parametrize("canvas", [None, (16, 12)])
+def test_a_doubled_recording_gives_the_movie_the_same_picture_as_the_loop(
+        tmp_path: Path, canvas: tuple[int, int] | None) -> None:
+    """The loop halves a doubled recording before it keeps a box of it: the movie halves it too,
+    or the box is cut from the wrong pixels."""
+    source = _doubled(_banded(tmp_path), tmp_path / "doubled.avi")
+    cut = motion.Cut(source, 0, 60)
+    built = motion.build((cut,), tmp_path / "loop", canvas=canvas)
+    assert built.halved
+    sound = _sound(tmp_path / "capture.wav")
+    demo = _moment_demo(tmp_path, sound_path=lambda run: sound, canvas=canvas)
+    run = d.Run(dir=tmp_path / "out")
+    run.dir.mkdir()
+    (_dest, data), _original = d._movies_from(demo, run, _folder(demo), (cut,), built)
+    movie = tmp_path / d.MOVIE_NAME
+    movie.write_bytes(data)
+    first = _decoded(movie, tmp_path / "movie-frames")[0]
+    pixels = [first.rgb[i:i + 3] for i in range(0, len(first.rgb), 3)]
+    red = [p for p in pixels if p[0] > 120 and p[1] < 90 and p[2] < 90]
+    if canvas is None:
+        assert len(red) > 0.9 * len(pixels), "the loop shows the red field alone: so must the movie"
+    else:
+        assert not (pixels[-1][0] > 120 and pixels[-1][1] < 90), \
+            "the whole frame ends in the black band: the movie's last pixel is not it"
 
 
 def test_a_movie_with_no_sound_file_is_refused(tmp_path: Path) -> None:
@@ -1721,7 +1157,7 @@ def test_a_movie_with_no_sound_file_is_refused(tmp_path: Path) -> None:
     built = motion.Built(data=b"", cut_ms=(FIXTURE_MS,), lossless=True,
                          kept=motion.Box(0, 0, 8, 8, (8, 8)))
     with pytest.raises(verdict.Invalid, match="names no sound file"):
-        d._movie_from(demo, run, _readme(demo), shown, built)
+        d._movies_from(demo, run, _folder(demo), shown, built)
 
 
 def test_a_movie_needs_a_sound_the_demo_names_and_a_file_the_run_wrote(tmp_path: Path) -> None:
@@ -1732,13 +1168,13 @@ def test_a_movie_needs_a_sound_the_demo_names_and_a_file_the_run_wrote(tmp_path:
     captured = tmp_path / "capture.wav"
     demo = _demo(tmp_path, sound_path=lambda the_run: captured)
     with pytest.raises(verdict.Invalid, match="which this run did not write"):
-        d._movie_from(demo, run, _readme(demo), shown, built)
+        d._movies_from(demo, run, _folder(demo), shown, built)
     with pytest.raises(verdict.Invalid, match=r"names neither `sound` nor `sound_path`"):
-        d._movie_from(_demo(tmp_path), run, _readme(demo), shown, built)
+        d._movies_from(_demo(tmp_path), run, _folder(demo), shown, built)
 
 
 @needs_loop_programs
-def test_update_readme_writes_the_movie_from_the_wav_a_demo_s_sound_path_names(
+def test_update_writes_the_movie_from_the_wav_a_demo_s_sound_path_names(
         tmp_path: Path, log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A capture's WAV is no step's reply, so the demo names it from the run."""
     import wave
@@ -1758,17 +1194,17 @@ def test_update_readme_writes_the_movie_from_the_wav_a_demo_s_sound_path_names(
         return captured
 
     def spy(cuts: Sequence[motion.Cut], sound: Path, box: motion.Box, dest: Path,
-            ffmpeg: str, offset: float = 0.0) -> list[str]:
+            ffmpeg: str, offset: float = 0.0, halved: bool = False) -> list[str]:
         muxed.append(sound)
-        return real_argv(cuts, sound, box, dest, ffmpeg, offset)
+        return real_argv(cuts, sound, box, dest, ffmpeg, offset, halved)
 
     monkeypatch.setattr(d, "movie_argv", spy)
     demo = _moment_demo(tmp_path, sound_path=where)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
+    assert _run(demo, tmp_path, "--update") == verdict.EXIT_PASS
     assert asked and asked[0].dir == (tmp_path / "out").resolve(), \
         "`sound_path` was not asked with the run"
     assert muxed == [captured], "the movie was muxed with another file than `sound_path` named"
-    movie = _readme(demo).with_name(d.MOVIE_NAME)
+    movie = _folder(demo) / d.MOVIE_NAME
     assert movie.read_bytes()[:4] == b"\x1aE\xdf\xa3", "a matroska header"
 
 
@@ -1832,9 +1268,9 @@ def test_a_decorated_loop_and_its_movie_carry_the_same_drawn_picture(
     sound = _sound(tmp_path / "capture.wav")
     demo = _moment_demo(tmp_path, sound_path=lambda run: sound,
                         decorator=lambda demo, run, document: _painter(5))
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
-    loop = _readme(demo).with_name(motion.LOOP_NAME)
-    movie = _readme(demo).with_name(d.MOVIE_NAME)
+    assert _run(demo, tmp_path, "--update") == verdict.EXIT_PASS
+    loop = _folder(demo) / motion.LOOP_NAME
+    movie = _folder(demo) / d.MOVIE_NAME
     shown = _decoded(loop, tmp_path / "webp-frames")
     played = _decoded(movie, tmp_path / "movie-frames")
     assert _marked(shown) == _marked(played) == [5], (len(shown), len(played))
@@ -1871,8 +1307,8 @@ def test_the_movie_shows_the_loops_crop_and_not_the_whole_recording(tmp_path: Pa
     demo = _moment_demo(tmp_path, sound_path=lambda run: sound)
     run = d.Run(dir=tmp_path / "out")
     run.dir.mkdir()
-    _dest, data = d._movie_from(demo, run, _readme(demo), (cut,), built)
-    movie = _readme(demo).with_name(d.MOVIE_NAME)
+    (_dest, data), _original = d._movies_from(demo, run, _folder(demo), (cut,), built)
+    movie = _folder(demo) / d.MOVIE_NAME
     movie.write_bytes(data)
     shown = _decoded(loop, tmp_path / "loop-frames")
     played = _decoded(movie, tmp_path / "movie-frames")
@@ -1897,20 +1333,20 @@ def test_a_demo_with_no_decorator_keeps_its_movie_made_from_the_recordings(
     real = d.movie_argv
 
     def spy(cuts: Sequence[motion.Cut], path: Path, box: motion.Box, dest: Path,
-            ffmpeg: str, offset: float = 0.0) -> list[str]:
+            ffmpeg: str, offset: float = 0.0, halved: bool = False) -> list[str]:
         muxed.append((cuts, path, box))
-        return real(cuts, path, box, dest, ffmpeg, offset)
+        return real(cuts, path, box, dest, ffmpeg, offset, halved)
 
     monkeypatch.setattr(d, "movie_argv", spy)
     monkeypatch.setattr(d, "frames_argv", lambda *a, **k: pytest.fail(
         "a demo with no decorator built its movie from frames nothing drew"))
     demo = _moment_demo(tmp_path, sound_path=lambda run: sound)
-    assert _run(demo, tmp_path, "--update-readme") == verdict.EXIT_PASS
+    assert _run(demo, tmp_path, "--update") == verdict.EXIT_PASS
     (cuts, path, box), = muxed
     assert [cut.frames for cut in cuts] == [FIXTURE_FRAMES] and path == sound
     assert box == motion.Box(0, 0, 8, 8, (8, 8)), \
         "the movie was built from another box than the loop's"
-    movie = _readme(demo).with_name(d.MOVIE_NAME)
+    movie = _folder(demo) / d.MOVIE_NAME
     assert movie.read_bytes()[:4] == b"\x1aE\xdf\xa3", "a matroska header"
     assert len(_decoded(movie, tmp_path / "movie-frames")) == FIXTURE_FRAMES, \
         "the movie is not the raw cuts at the recording's own rate"

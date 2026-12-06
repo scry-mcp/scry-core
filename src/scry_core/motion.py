@@ -96,9 +96,11 @@ class Built:
     cut_ms: tuple[int, ...]
     lossless: bool
     kept: Box
-    #: The frames as the loop writes them, which the movie beside it plays: empty when the loop
-    #: is the sharp path's, which the movie rebuilds from the cuts.
+    #: The frames as the loop writes them, which a decorated demo's movie plays; empty when the
+    #: loop is the sharp path's.
     frames: tuple[Picture, ...] = ()
+    #: Whether the loop halved a doubled recording, so `kept` is in the halved frame's pixels.
+    halved: bool = False
 
 
 @dataclass(frozen=True)
@@ -185,12 +187,6 @@ def planned(cuts: Sequence[Cut], rate: int = RATE_MAX) -> list[tuple[Cut, Fracti
         raise Invalid(f"the moments last {total:.2f} s together, and a loop lasts at most "
                       f"{LOOP_SECONDS:g} s: show less")
     return plan
-
-
-def lasting(cuts: Sequence[Cut]) -> tuple[int, ...]:
-    """The milliseconds each cut lasts in the loop; `Invalid` as `planned` refuses."""
-    return tuple(sum(durations(cut.frames, per_second, step))
-                 for cut, per_second, step in planned(cuts))
 
 
 def doubled(picture: Picture) -> bool:
@@ -323,16 +319,6 @@ def still(data: bytes, box: Box) -> bytes:
     return png.encode(_picked(part, columns, rows))
 
 
-def shows_capture(capture: bytes, still_bytes: bytes) -> bool:
-    """Whether `still_bytes` is `capture` shown at 4:3, or a rectangle of it."""
-    try:
-        shown = png.decode(still(capture, whole(capture)))
-        seen = png.decode(still_bytes)
-    except (png.NotAPicture, Invalid):
-        return False
-    return seen == shown or png.cut_from(shown, seen)
-
-
 def merged(pictures: Sequence[Picture]) -> list[Picture]:
     """Equal frames in a row as one that lasts as long as all of them."""
     out: list[Picture] = []
@@ -446,7 +432,8 @@ def build(cuts: Sequence[Cut], work: Path, decorate: Decorator | None = None, *,
                for n, (cut, per_second, step) in enumerate(plan, start=1)]
     cut_ms = tuple(sum(picture.ms for picture in pictures) for pictures in per_cut)
     pictures = [picture for group in per_cut for picture in group]
-    if sum(doubled(picture) for picture in pictures) >= DOUBLED_SHARE * len(pictures):
+    was_halved = sum(doubled(picture) for picture in pictures) >= DOUBLED_SHARE * len(pictures)
+    if was_halved:
         pictures = [halved(picture) for picture in pictures]
     if sizes := {(p.width, p.height) for p in pictures} - {(pictures[0].width,
                                                             pictures[0].height)}:
@@ -488,7 +475,7 @@ def build(cuts: Sequence[Cut], work: Path, decorate: Decorator | None = None, *,
     for lossless in (True, False):
         data = _assembled(found["img2webp"], pictures, work / "webp", lossless, times, shape)
         if len(data) <= BUDGET_BYTES:
-            return Built(data, cut_ms, lossless, box, drawn_frames)
+            return Built(data, cut_ms, lossless, box, drawn_frames, was_halved)
         weighed.append(f"{len(data)} bytes {'lossless' if lossless else 'lossy'}")
     raise Invalid(f"the loop is {' and '.join(weighed)}, past the {BUDGET_BYTES}-byte budget: "
                   "show less")

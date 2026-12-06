@@ -137,8 +137,8 @@ are in the groups the [README](../README.md#what-the-package-holds) names.
 | `scry_core.roster` | A server's tools by group: the list its `instructions` carry and the tools that answer while the program runs. |
 | `scry_core.ends_table` | The reference's table of how a cancelled call ends, compared with what the tools say. |
 | `scry_core.reply_differences` | The reply fields of every tool both servers have, side by side, in [reply-differences.md](reply-differences.md). |
-| `scry_core.demo` | What runs a server's `demos/`: each step over stdio, its check, and the README blocks a run writes. |
-| `scry_core.example` | The one shape of an example: the ask, the call, an excerpt of the reply, how to read it. |
+| `scry_core.demo` | What runs a server's `demos/`: each step over stdio, its check, and the transcript, picture, loop and movies a run writes beside the demo. |
+| `scry_core.example` | The one shape of an example's call and excerpt, which the reference's entries use. |
 | `scry_core.motion` | A demo's `loop.webp` and `screen.png`: stretches cut from a run's recordings and assembled with ffmpeg and `img2webp`, both shown at 4:3. |
 | `scry_core.aspect` | The shape a game's picture is shown in: the whole frame at 4:3, one function for the loop and the still. |
 | `scry_core.timeline` | What a demo run did, call by call, in the emulator's frames: the file the demo decorator reads. |
