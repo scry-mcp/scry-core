@@ -928,18 +928,20 @@ def movie_argv(cuts: Sequence[motion.Cut], sound: Path, box: motion.Box,
             "-c:a", "libopus", "-b:a", MOVIE_AUDIO_BITRATE, "-shortest", str(dest)]
 
 
-def original_argv(cuts: Sequence[motion.Cut], sound: Path, dest: Path, ffmpeg: str,
+def original_argv(cuts: Sequence[motion.Cut], sound: Path | None, dest: Path, ffmpeg: str,
                   offset: float = 0.0) -> list[str]:
-    """The ffmpeg call that writes `cuts` as one movie at the recording's own size and rate,
-    with `sound`, losing nothing: VP9 lossless over planar RGB, and FLAC."""
+    """The ffmpeg call that writes `cuts` at the recording's own size and rate, losing nothing:
+    VP9 lossless over planar RGB, and FLAC for `sound` if any."""
     sources, chains = _joined(cuts)
+    heard = [] if sound is None else [
+        "-map", f"{len(sources)}:a",
+        *(["-af", f"atrim=start={offset:.6f},asetpts=PTS-STARTPTS"] if offset else [])]
     return [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
             *[part for source in sources for part in ("-i", str(source))],
-            "-i", str(sound), "-filter_complex", ";".join([*chains, "[vc]null[v]"]),
-            "-map", "[v]", "-map", f"{len(sources)}:a",
-            *(["-af", f"atrim=start={offset:.6f},asetpts=PTS-STARTPTS"] if offset else []),
+            *([] if sound is None else ["-i", str(sound)]),
+            "-filter_complex", ";".join([*chains, "[vc]null[v]"]), "-map", "[v]", *heard,
             "-pix_fmt", "gbrp", "-c:v", "libvpx-vp9", "-lossless", "1", "-row-mt", "1",
-            "-c:a", "flac", "-shortest", str(dest)]
+            *([] if sound is None else ["-c:a", "flac", "-shortest"]), str(dest)]
 
 
 def _balanced(terms: Sequence[str]) -> str:
@@ -990,8 +992,8 @@ def frames_argv(frames: Sequence[motion.Picture], sound: Path, work: Path, dest:
             "-c:a", "libopus", "-b:a", MOVIE_AUDIO_BITRATE, "-shortest", str(dest)]
 
 
-def _sound_of(demo: Demo, run: Run) -> Path:
-    """The WAV the loop's movies carry: the sound step's reply names it, or `sound_path` does."""
+def _sound_of(demo: Demo, run: Run) -> Path | None:
+    """The WAV the movies carry, named by the sound step's reply or `sound_path`; None if silent."""
     if demo.sound:
         reply = run.replies.get(demo.sound)
         named = reply.get("path") if reply is not None else None
@@ -1005,24 +1007,26 @@ def _sound_of(demo: Demo, run: Run) -> Path:
             raise Invalid(f"`sound_path` names {sound}, which this run did not write, so the "
                           "movies cannot be written")
         return sound
-    raise Invalid(f"the demo {demo.name} names neither `sound` nor `sound_path`, so its movies "
-                  "cannot be written")
+    return None
 
 
 def _movies_from(demo: Demo, run: Run, folder: Path, shown: Sequence[motion.Cut],
                  built: motion.Built) -> list[tuple[Path, bytes]]:
-    """The web movie and the original, both of the loop's cuts and its sound. A decorated loop
-    gives its own frames to the web movie; any other is cut from the recordings."""
+    """The web movie and the original, from the loop's cuts and its sound; a silent demo has only
+    the original. A decorated loop gives its own frames to the web movie."""
     sound = _sound_of(demo, run)
     ffmpeg = motion.programs()["ffmpeg"]
     offset = float(motion.offset_of(shown[0])) if shown and shown[0].first else 0.0
     web = run.dir / MOVIE_NAME
     original = run.dir / ORIGINAL_NAME
-    argvs = {MOVIE_NAME: (frames_argv(built.frames, sound, run.dir / "movie", web, ffmpeg, offset)
-                          if demo.decorator is not None and built.frames else
-                          movie_argv(shown, sound, built.kept, web, ffmpeg, offset,
-                                     built.halved)),
-             ORIGINAL_NAME: original_argv(shown, sound, original, ffmpeg, offset)}
+    argvs = {ORIGINAL_NAME: original_argv(shown, sound, original, ffmpeg, offset)}
+    if sound is not None:
+        argvs = {MOVIE_NAME: (frames_argv(built.frames, sound, run.dir / "movie", web, ffmpeg,
+                                          offset)
+                              if demo.decorator is not None and built.frames else
+                              movie_argv(shown, sound, built.kept, web, ffmpeg, offset,
+                                         built.halved)),
+                 **argvs}
     made = []
     for name, argv in argvs.items():
         scratch = run.dir / name
@@ -1048,9 +1052,7 @@ def _update(demo: Demo, run: Run, folder: Path, capture: Path, files: Beside,
             demo.decorator(demo, run, timeline.loads(files.timeline.read_text(encoding="utf-8"))),)
         built = motion.build(shown, run.dir / "loop", *draw,
                              rate=demo.rate or motion.RATE_MAX, canvas=demo.canvas)
-    movies = None
-    if built is not None and (demo.sound or demo.sound_path is not None):
-        movies = _movies_from(demo, run, folder, shown, built)
+    movies = _movies_from(demo, run, folder, shown, built) if built is not None else None
     picture = capture.read_bytes()
     picture = motion.still(picture, built.kept if built is not None else motion.whole(picture))
     folder.joinpath("screen.png").write_bytes(picture)

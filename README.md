@@ -92,9 +92,9 @@ reply_shapes_anchors = ["scry_core.reply_contract", "scry_core.boundary"]
 
 Each server keeps its demos in `demos/<name>/`, run by `scry_core.demo`. A `demo.py` makes the
 calls an MCP client would make and checks every answer; `--help` tells what the demo needs. With
-`--update` it writes, beside the demo, `TRANSCRIPT.md`, `screen.png`, `loop.webp` and, for a demo
-with sound, `original.mkv` (the clip's cuts at the recording's own size, without loss) and
-`loop.webm` (the web version).
+`--update` it writes, beside the demo, `TRANSCRIPT.md`, `screen.png`, `loop.webp` and
+`original.mkv` (the clip's cuts at the recording's own size, without loss), and for a demo with
+sound `loop.webm` (the web version).
 
 A game that exists for both emulators has one script, with the same symbols, screen map and
 checks on both. Each server runs it with a short `Binding` (`scry_core.game_demo`), the object

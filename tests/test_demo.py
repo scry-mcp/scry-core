@@ -1169,8 +1169,32 @@ def test_a_movie_needs_a_sound_the_demo_names_and_a_file_the_run_wrote(tmp_path:
     demo = _demo(tmp_path, sound_path=lambda the_run: captured)
     with pytest.raises(verdict.Invalid, match="which this run did not write"):
         d._movies_from(demo, run, _folder(demo), shown, built)
-    with pytest.raises(verdict.Invalid, match=r"names neither `sound` nor `sound_path`"):
-        d._movies_from(_demo(tmp_path), run, _folder(demo), shown, built)
+
+
+@needs_loop_programs
+def test_a_silent_demo_keeps_only_an_original_with_no_sound_in_it(tmp_path: Path) -> None:
+    run = d.Run(dir=tmp_path / "out")
+    run.dir.mkdir()
+    shown = (motion.Cut(FIXTURE_AVI, 0, FIXTURE_FRAMES),)
+    built = motion.Built(data=b"", cut_ms=(FIXTURE_MS,), lossless=True,
+                         kept=motion.Box(0, 0, 8, 8, (8, 8)))
+    demo = _demo(tmp_path)
+    (dest, data), = d._movies_from(demo, run, _folder(demo), shown, built)
+    assert dest == _folder(demo) / d.ORIGINAL_NAME
+    movie = tmp_path / d.ORIGINAL_NAME
+    movie.write_bytes(data)
+    probe = subprocess.run([motion.programs()["ffmpeg"], "-hide_banner", "-i", str(movie)],
+                           capture_output=True, text=True, check=False).stderr
+    assert "Video: vp9" in probe and "Audio:" not in probe, probe
+
+
+def test_the_original_call_names_no_sound_for_a_silent_demo(tmp_path: Path) -> None:
+    cuts = (motion.Cut(FIXTURE_AVI, 0, FIXTURE_FRAMES),)
+    silent = d.original_argv(cuts, None, tmp_path / "o.mkv", "ffmpeg")
+    heard = d.original_argv(cuts, tmp_path / "s.wav", tmp_path / "o.mkv", "ffmpeg")
+    assert "flac" not in silent and "-shortest" not in silent and "a" not in "".join(
+        part for part in silent if part.endswith(":a"))
+    assert "flac" in heard and "-shortest" in heard
 
 
 @needs_loop_programs

@@ -2,6 +2,11 @@
 
 What a server author notices. A client's view of each server is in that server's own changelog.
 
+## Unreleased
+
+- A demo with no sound writes `original.mkv` too: the loop's cuts at the recording's own size,
+  VP9 lossless, with no audio track. Only a demo that names its sound also writes `loop.webm`.
+
 ## 0.129.0
 
 - A demo run no longer writes READMEs. `Demo.readme` is `Demo.folder`, the place `--update`
