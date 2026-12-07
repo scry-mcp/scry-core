@@ -2,7 +2,7 @@
 
 What a server author notices. A client's view of each server is in that server's own changelog.
 
-## Unreleased
+## 0.132.0
 
 - `Demo.sound_from` names the step at whose end a film's WAV begins. Both movies take the
   sound from there, where they took it from the cut's place in the session's video file: a
