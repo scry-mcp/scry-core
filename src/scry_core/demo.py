@@ -46,6 +46,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -240,6 +241,9 @@ class Demo:
     sound: str = ""
     #: Where the run writes the loop's WAV, when no step's reply names it.
     sound_path: Callable[[Run], Path] | None = None
+    #: The step at whose end the WAV begins, for a session whose video begins long before it;
+    #: left out, the WAV begins with the recording each cut is taken from.
+    sound_from: str = ""
     #: The most frames a second the loop keeps, and the size it is written at. Left out, the
     #: loop is `motion.RATE_MAX` and the sharp fit within `motion.FIT`. The original keeps the
     #: recording's own rate and size, and so does the web movie unless a decorator drew the loop.
@@ -671,6 +675,33 @@ def last_under(value: Any, key: str) -> int | None:
     return found
 
 
+def _placed(run: Run) -> dict[str, int]:
+    """The frame each step stands at: the one its reply counts, or the last counted before it."""
+    placed: dict[str, int] = {}
+    for name, reply in run.replies.items():
+        frame = counted(reply)[1]
+        if frame is not None or placed:
+            placed[name] = frame if frame is not None else list(placed.values())[-1]
+    return placed
+
+
+def _sound_offset(demo: Demo, run: Run, shown: Sequence[motion.Cut]) -> float:
+    """The seconds into the WAV where the first cut begins."""
+    if not shown:
+        return 0.0
+    if not demo.sound_from:
+        return float(motion.offset_of(shown[0])) if shown[0].first else 0.0
+    placed, first = _placed(run), demo.moments[0]
+    for name in (demo.sound_from, first.after):
+        if name not in placed:
+            raise Invalid(f"`sound_from` {demo.sound_from!r} and the first moment need replies "
+                          f"that count a frame, and {name!r} has none")
+    ahead = placed[first.after] + first.skip - placed[demo.sound_from]
+    if ahead < 0:
+        raise Invalid(f"the sound of {demo.name} begins after the first moment does")
+    return float(Fraction(ahead) / motion.facts(shown[0].source)[1])
+
+
 def _span(demo: Demo, run: Run, moment: Moment) -> tuple[Path, int, int]:
     """Where the stretch from `moment.after` to `moment.until` sits in the session's own video:
     the file, its first frame and how many. The video's last frame is the last one any reply
@@ -683,11 +714,7 @@ def _span(demo: Demo, run: Run, moment: Moment) -> tuple[Path, int, int]:
     files = sorted(folder.glob("*.avi"))
     if not files:
         raise Invalid(f"the session wrote no video in {folder}, so there is no moment to cut")
-    placed: dict[str, int] = {}
-    for name, reply in run.replies.items():
-        frame = counted(reply)[1]
-        if frame is not None or placed:
-            placed[name] = frame if frame is not None else list(placed.values())[-1]
+    placed = _placed(run)
     if lacking := [name for name in (moment.after, moment.until) if name not in placed]:
         raise Invalid(f"no reply up to step {lacking[0]!r} counts a `{FRAME_KEY}`, so the moment "
                       "it bounds cannot be found in the video")
@@ -1017,7 +1044,7 @@ def _movies_from(demo: Demo, run: Run, folder: Path, shown: Sequence[motion.Cut]
     the original. A decorated loop gives its own frames to the web movie."""
     sound = _sound_of(demo, run)
     ffmpeg = motion.programs()["ffmpeg"]
-    offset = float(motion.offset_of(shown[0])) if shown and shown[0].first else 0.0
+    offset = _sound_offset(demo, run, shown)
     web = run.dir / MOVIE_NAME
     original = run.dir / ORIGINAL_NAME
     argvs = {ORIGINAL_NAME: original_argv(shown, sound, original, ffmpeg, offset)}

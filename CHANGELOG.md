@@ -2,6 +2,12 @@
 
 What a server author notices. A client's view of each server is in that server's own changelog.
 
+## Unreleased
+
+- `Demo.sound_from` names the step at whose end a film's WAV begins. Both movies take the
+  sound from there, where they took it from the cut's place in the session's video file: a
+  film that began long after the file did lost its sound, and with it the whole movie.
+
 ## 0.131.0
 
 - `original.mkv` is written for a recording whose frame rate is a fraction VP9 refuses as a

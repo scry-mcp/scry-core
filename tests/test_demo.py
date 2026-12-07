@@ -1317,6 +1317,30 @@ def _banded(tmp_path: Path) -> Path:
     return source
 
 
+def test_the_sound_starts_where_the_demo_says_and_not_where_the_video_file_does(
+        tmp_path: Path) -> None:
+    """A session's video file begins long before a film's sound does: the sound is taken from the
+    frames between the step it began at and the first cut, never from the cut's place in the
+    file."""
+    shown = (motion.Cut(FIXTURE_AVI, 5, FIXTURE_FRAMES - 5),)
+    run = d.Run(dir=tmp_path)
+    run.replies.update({"sound on": d.Reply({"frame": 100}), "mark": d.Reply({"frame": 130})})
+    moment = d.Moment("mark", "end", skip=3)
+    _, rate = motion.facts(FIXTURE_AVI)
+    plain = _demo(tmp_path, moments=(moment,))
+    assert d._sound_offset(plain, run, shown) == float(motion.offset_of(shown[0]))
+    declared = _demo(tmp_path, moments=(moment,), sound_from="sound on")
+    assert d._sound_offset(declared, run, shown) == pytest.approx(float(33 / rate))
+    after = _demo(tmp_path, moments=(moment,), sound_from="mark")
+    assert d._sound_offset(after, run, shown) == pytest.approx(float(3 / rate))
+    with pytest.raises(verdict.Invalid, match="'nowhere' and the first moment"):
+        d._sound_offset(_demo(tmp_path, moments=(moment,), sound_from="nowhere"), run, shown)
+    late = d.Run(dir=tmp_path)
+    late.replies.update({"mark": d.Reply({"frame": 130}), "sound on": d.Reply({"frame": 140})})
+    with pytest.raises(verdict.Invalid, match="begins after the first moment"):
+        d._sound_offset(declared, late, shown)
+
+
 @needs_loop_programs
 def test_the_original_of_a_recording_at_an_awkward_rate_is_written(tmp_path: Path) -> None:
     """MAME's rate for a screen can be a fraction whose denominator VP9's time base refuses; the
