@@ -2,7 +2,7 @@
 
 What a server author notices. A client's view of each server is in that server's own changelog.
 
-## Unreleased
+## 0.133.0
 
 - A port the base holds several ways is no longer named by one entry or by none. `notes.note`
   takes `scopes` and `installed`, `naming.named_number` and `naming.of_candidates` answer a
