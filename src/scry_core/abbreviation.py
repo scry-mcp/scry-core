@@ -12,9 +12,13 @@ CUT = ".."
 _ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
+def short(name: str) -> str:
+    name = _printable(" ".join(name.split()))
+    return name if len(name) <= NAME_WIDTH else name[:NAME_WIDTH - len(CUT)] + CUT
+
+
 def name_text(named: Named) -> str:
-    name = _printable(" ".join(named.name.split()))
-    name = name if len(name) <= NAME_WIDTH else name[:NAME_WIDTH - len(CUT)] + CUT
+    name = short(named.name)
     return f"{name}+0x{named.delta:X}" if named.delta else name
 
 

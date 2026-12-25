@@ -174,6 +174,7 @@ class Entry:
     placed: bool = False
     source: str = ""
     searched: tuple[Search, ...] = ()
+    device: str = ""
 
 
 @dataclass(frozen=True)
@@ -466,6 +467,13 @@ def _entry(raw: object, header: Header, where: str, faults: list[str]) -> Entry 
         faults.append(f"{where}: `source` is one of {', '.join(SOURCES)}")
         source = ""
     searched = _searched(raw, where, faults)
+    device = raw.get("device", "")
+    if "device" in raw:
+        try:
+            keys.canonical("device", device)
+        except keys.KeyFault as bad:
+            faults.append(f"{where}: {bad}")
+            device = ""
     effective = source or header.source
     if effective == "emulator":
         _emulator_entry(made, where, faults)
@@ -475,7 +483,8 @@ def _entry(raw: object, header: Header, where: str, faults: list[str]) -> Entry 
         faults.append(f"{where}: `searched` goes with an `emulator` source")
     _required(made, header.kind, ident, placed, effective, faults)
     return Entry(ident, key, str(name), tuple(aliases), tuple(r for r in regions if r),
-                 tuple(made), tuple(c for c in closed if c), placed, str(source), searched)
+                 tuple(made), tuple(c for c in closed if c), placed, str(source), searched,
+                 device)
 
 
 def _emulator_entry(rows: list[Row], where: str, faults: list[str]) -> None:

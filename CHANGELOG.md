@@ -2,6 +2,17 @@
 
 What a server author notices. A client's view of each server is in that server's own changelog.
 
+## Unreleased
+
+- A port the base holds several ways is no longer named by one entry or by none. `notes.note`
+  takes `scopes` and `installed`, `naming.named_number` and `naming.of_candidates` answer a
+  `Named` with `candidates`, and a `names` item gains `candidates` and `candidates_total` when
+  ambiguous.
+- A port inside a range entry is now named. `Index.covering` returns every entry whose range
+  holds a number.
+- An entry's `device` reaches `Served` and the built base. A `device` that is no device name is
+  now a fault.
+
 ## 0.132.0
 
 - `Demo.sound_from` names the step at whose end a film's WAV begins. Both movies take the

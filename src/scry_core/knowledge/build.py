@@ -85,8 +85,8 @@ def _held(header: rows.Header, dictionary: rows.Dictionary, package: str,
             served.append(entry.id)
             continue
         span = keys.span(header.kind, entry.key)
-        held.append((entry.id, header.scope, header.kind, entry.key, span.lo, span.hi, "",
-                     package))
+        held.append((entry.id, header.scope, header.kind, entry.key, span.lo, span.hi,
+                     entry.device, package))
 
 
 def _documents(sources: Sequence[Path]) -> dict[str, dict[str, quote.Datasheet]]:

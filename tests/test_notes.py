@@ -133,7 +133,8 @@ def test_only_the_piece_a_register_gave_is_live_whichever_order_the_operands_com
 
 @pytest.mark.parametrize("operand", [Operand("port", -1), Operand("port", 2**60),
                                      Operand("address", -5), Operand("address", 2**63),
-                                     Operand("address", 2**64), Operand("interrupt", 0x1FF)])
+                                     Operand("address", 2**64), Operand("interrupt", 0x1FF),
+                                     Operand("interrupt", -1)])
 def test_a_value_no_key_can_spell_names_nothing_and_raises_nothing(
         base: Base, operand: Operand) -> None:
     assert _note(base, operand) is None

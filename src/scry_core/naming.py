@@ -5,9 +5,9 @@ turns the reply's names off."""
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import Annotated, Any, NotRequired, Protocol
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from dataclasses import astuple, dataclass, field
+from typing import Annotated, Any, NotRequired, Protocol, TypeVar
 
 from pydantic import Field as Described
 from typing_extensions import TypedDict
@@ -20,6 +20,9 @@ from scry_core.knowledge.index import E, Index
 #: What a name can be of: a kind of the base, or a symbol of the program.
 KINDS = (*BASE_KINDS, "symbol")
 BLOCK_MAX = 24
+#: The candidates of one number a reply lists; the rest are only counted.
+CANDIDATES_MAX = 3
+A = TypeVar("A")
 #: A reply's `names` item names the call's own arguments under `given.<argument>`.
 GIVEN = "given."
 
@@ -32,10 +35,23 @@ Switch = Annotated[bool, Described(description=ARGUMENT)]
 
 
 @dataclass(frozen=True)
+class Candidate:
+    """One of the things a number can be: what it `covers` (a base entry's key, a map row's range);
+    `id` and `device` from a base entry, `access` when it answers one direction only."""
+
+    name: str
+    covers: str
+    id: str = ""
+    device: str = ""
+    access: str = ""
+
+
+@dataclass(frozen=True)
 class Named:
     """What one number is called. `delta`: bytes past the start of a symbol or a range; `id` and
-    `device`: the base entry and its device, when it comes from the base; `shown`: how a tool's
-    summary spells the number, when that differs."""
+    `device`: the base entry and its device, when a namer gives them; `shown`: how a tool's
+    summary spells the number, when that differs. An ambiguous number has two or three
+    `candidates`, the first one giving `name` and `id`, and `more` it counts but does not list."""
 
     kind: str
     name: str
@@ -44,6 +60,18 @@ class Named:
     id: str = ""
     device: str = ""
     shown: str = field(default="", compare=False)
+    candidates: tuple[Candidate, ...] = ()
+    more: int = 0
+
+
+class CandidateItem(TypedDict):
+    """One candidate of a `names` item."""
+
+    name: str
+    covers: str
+    id: NotRequired[str]
+    device: NotRequired[str]
+    access: NotRequired[str]
 
 
 class NameItem(TypedDict):
@@ -56,6 +84,8 @@ class NameItem(TypedDict):
     delta: NotRequired[int]
     id: NotRequired[str]
     device: NotRequired[str]
+    candidates: NotRequired[list[CandidateItem]]
+    candidates_total: NotRequired[int]
 
 
 class NamesFailed(TypedDict):
@@ -138,17 +168,26 @@ def _checked(found: Iterable[tuple[str, Named]]) -> list[tuple[str, Named]]:
                 and n.kind in KINDS and all(isinstance(t, str) for t in (
                     n.name, n.number, n.id, n.device, n.shown))
                 and n.name.strip() and n.number.strip() and isinstance(n.delta, int)
-                and not isinstance(n.delta, bool) and n.delta >= 0):
+                and not isinstance(n.delta, bool) and n.delta >= 0 and _ambiguity_holds(n)):
             raise ValueError(f"a namer answered {path!r}: {n!r}, which names nothing")
     return out
 
 
+def _ambiguity_holds(n: Named) -> bool:
+    if not n.candidates:
+        return n.more == 0
+    listed = 1 < len(n.candidates) <= CANDIDATES_MAX
+    return listed and isinstance(n.more, int) and n.more >= 0 and all(
+        isinstance(c, Candidate) and all(isinstance(t, str) for t in astuple(c))
+        and c.name.strip() and c.covers.strip() for c in n.candidates)
+
+
 def distinct(seen: Iterable[tuple[str, Named]]) -> list[tuple[str, Named]]:
     """The first of each distinct fact; every `given.<argument>` stays, a demo reads each."""
-    held: set[tuple[str, str, str, str, int]] = set()
+    held: set[tuple[str, str, str, str, int, tuple[Candidate, ...], int]] = set()
     out: list[tuple[str, Named]] = []
     for path, n in seen:
-        key = (n.number, n.kind, n.name, n.id, n.delta)
+        key = (n.number, n.kind, n.name, n.id, n.delta, n.candidates, n.more)
         if key not in held or path.startswith(GIVEN):
             held.add(key)
             out.append((path, n))
@@ -164,6 +203,20 @@ def item(path: str, n: Named) -> NameItem:
         made["id"] = n.id
     if n.device:
         made["device"] = n.device
+    if n.candidates:
+        made["candidates"] = [_candidate_item(c) for c in n.candidates]
+        made["candidates_total"] = len(n.candidates) + n.more
+    return made
+
+
+def _candidate_item(c: Candidate) -> CandidateItem:
+    made: CandidateItem = {"name": c.name, "covers": c.covers}
+    if c.id:
+        made["id"] = c.id
+    if c.device:
+        made["device"] = c.device
+    if c.access:
+        made["access"] = c.access
     return made
 
 
@@ -183,22 +236,86 @@ def arguments_of(items: object) -> dict[str, Named]:
                 and each["field"].startswith(GIVEN)):
             continue
         try:
+            listed = tuple(Candidate(c["name"], c["covers"], c.get("id", ""),
+                                     c.get("device", ""), c.get("access", ""))
+                           for c in each.get("candidates", ()))
+            more = max(0, each.get("candidates_total", 0) - len(listed)) if listed else 0
             n = Named(each["kind"], each["name"], each["number"], each.get("delta", 0),
-                      each.get("id", ""), each.get("device", ""))
+                      each.get("id", ""), each.get("device", ""), candidates=listed, more=more)
             _checked([(each["field"], n)])
-        except (KeyError, ValueError):
+        except (KeyError, TypeError, AttributeError, ValueError):
             continue
         out.setdefault(each["field"][len(GIVEN):], n)
     return out
 
 
-def named_call(base: Index[E], scope: str, interrupt: int,
+def named_call(base: Index[E], scopes: str | Sequence[str], interrupt: int,
                registers: Mapping[str, int]) -> Named | None:
     """What `INT interrupt` is called given a stop's `registers`; the number is the entry's key."""
-    got = calls.resolve(base, scope, interrupt, registers)
+    got = first_scope(scopes, lambda scope: calls.resolve(base, scope, interrupt, registers))
     if got is None:
         return None
     return Named("call", got.entry.name, got.entry.key, id=got.entry.id)
+
+
+def of_candidates(kind: str, number: str, candidates: Sequence[Candidate], *, more: int = 0,
+                  shown: str = "") -> Named | None:
+    """`number` named from its `candidates`, ambiguous when there is more than one; None when
+    there is none. The first `CANDIDATES_MAX` are listed and the rest counted with `more`, the
+    ones the caller counts without listing."""
+    if not candidates:
+        return None
+    first, many = candidates[0], len(candidates) > 1
+    listed = tuple(candidates[:CANDIDATES_MAX])
+    return Named(kind, first.name, number, id=first.id, shown=shown,
+                 candidates=listed if many else (),
+                 more=more + len(candidates) - len(listed) if many else 0)
+
+
+def in_scopes(scopes: str | Sequence[str]) -> tuple[str, ...]:
+    """A server's scopes, the one that applies to its machine first."""
+    return (scopes,) if isinstance(scopes, str) else tuple(scopes)
+
+
+def first_scope(scopes: str | Sequence[str], ask: Callable[[str], A]) -> A | None:
+    """What `ask` answers for the first scope it answers anything for: the machine's own scope
+    replaces the later ones."""
+    for scope in in_scopes(scopes):
+        if found := ask(scope):
+            return found
+    return None
+
+
+def candidates_for(base: Index[E], kind: str, value: int, scopes: str | Sequence[str],
+                   installed: Collection[str] | None = None, access: str = ""
+                   ) -> tuple[list[Candidate], int]:
+    """What `value` can be, and how many entries are left beyond those listed.
+
+    The first scope with an entry covering `value` replaces the later ones. An `access` of `read`
+    or `write` discards the other direction. When an entry's device is in `installed`, only those
+    of installed devices stay; `None` (unknown) or no installed candidate keeps every one. A
+    device is listed once, by its narrowest entry."""
+    held = first_scope(scopes, lambda scope: base.covering(kind, value, (scope,))) or []
+    left = [e for e in held if not access or e.access in ("", access)]
+    if installed is not None and (present := [e for e in left if e.device in installed]):
+        left = present
+    devices: set[str] = set()
+    listed: list[Candidate] = []
+    for e in left:
+        if e.device in devices:
+            continue
+        if e.device:
+            devices.add(e.device)
+        listed.append(Candidate(e.name, e.key, e.id, e.device, e.access))
+    return listed, len(left) - len(listed)
+
+
+def named_number(base: Index[E], kind: str, value: int, number: str,
+                 scopes: str | Sequence[str], installed: Collection[str] | None = None,
+                 access: str = "", shown: str = "") -> Named | None:
+    """`value`, printed as `number`, by the entries of `kind` that cover it, or None."""
+    listed, more = candidates_for(base, kind, value, scopes, installed, access)
+    return of_candidates(kind, number, listed, more=more, shown=shown)
 
 
 def _whole(token: str) -> re.Pattern[str]:
@@ -212,7 +329,7 @@ def in_summary(summary: str, named: Iterable[Named]) -> str:
         found = _whole(n.shown or n.number).search(summary)
         if found is None or found.end() in inserts:
             continue
-        label = abbreviation.name_text(n)
+        label = abbreviation.name_text(n) + (", ambiguous" if n.candidates else "")
         if not summary.startswith(f" ({label})", found.end()):
             inserts[found.end()] = f" ({label})"
     out, at = [], 0

@@ -392,8 +392,9 @@ def test_a_search_by_words_puts_the_name_first_and_breaks_ties_by_number(
     assert [e.key for e in found.entries] == ["0x3C8", "0x3C8"]
 
 
-def test_a_device_is_itself_and_the_entries_of_its_scope(base: rows_base.Base) -> None:
-    assert {e.key for e in base.search(device="vga-seq", limit=20).entries} == {"vga-seq", "0x04"}
+def test_a_device_is_itself_its_ports_and_the_entries_of_its_scope(base: rows_base.Base) -> None:
+    assert [e.key for e in base.search(device="vga-seq", limit=20).entries] == [
+        "vga-seq", "0x3C4", "0x3C5", "0x04"]
     assert base.device_keys() == ["vga-seq"]
 
 

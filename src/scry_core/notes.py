@@ -4,7 +4,7 @@ the instruction states outright is named for any line; one a register holds (`ou
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -12,7 +12,7 @@ from scry_core import abbreviation
 from scry_core.knowledge import KeyFault, calls
 from scry_core.knowledge import keys as keyspelling
 from scry_core.knowledge.index import E, Index
-from scry_core.naming import Named
+from scry_core.naming import Named, first_scope, named_number
 
 Access = Literal["read", "write", ""]
 
@@ -34,36 +34,56 @@ class Operand:
 
 @dataclass(frozen=True)
 class Note:
-    """`name (number)` per operand the base names, and whether any came from live registers."""
+    """`piece` per operand the base names, and whether any came from live registers."""
 
     text: str
     live: bool
 
 
-def note(base: Index[E], scope: str, operands: Sequence[Operand], *, names_on: bool) -> Note | None:
-    """The note for `operands` in `scope`, or None when the base names none or the session's
-    `names` switch is off. A piece is live only when no operand states it outright."""
+def piece(named: Named, number: str) -> str:
+    """What a line's note says of `named`, found at `number`: `name (number)`, or each candidate
+    with what it covers and, past the listed ones, how many more and the `knowledge_find` key."""
+    if not named.candidates:
+        return f"{abbreviation.name_text(named)} ({number})"
+    listed = [f"{abbreviation.short(c.name)} ({c.covers})" for c in named.candidates]
+    if named.more:
+        listed.append(f"+{named.more}, knowledge_find key={number}")
+    return "ambiguous: " + " | ".join(listed)
+
+
+def note(base: Index[E], scopes: str | Sequence[str], operands: Sequence[Operand], *,
+         names_on: bool, installed: Collection[str] | None = None) -> Note | None:
+    """The note for `operands`, or None when the base names none or the session's `names` switch
+    is off. `scopes` and `installed` as `naming.candidates_for` takes them. A piece is live only
+    when no operand states it outright."""
     if not names_on:
         return None
     parts: dict[str, bool] = {}
     named: dict[str, str] = {}
     for operand in operands:
-        for text, live, ident in _named(base, scope, operand):
+        for text, live, ident in _named(base, scopes, operand, installed):
             at = named.setdefault(ident, text)
             parts[at] = parts.get(at, True) and live
     return Note("; ".join(parts), any(parts.values())) if parts else None
 
 
-def _named(base: Index[E], scope: str, o: Operand) -> list[tuple[str, bool, str]]:
-    """The pieces `o` names: text, whether a register gave it, and the entry's id."""
+def _named(base: Index[E], scopes: str | Sequence[str], o: Operand,
+           installed: Collection[str] | None) -> list[tuple[str, bool, str]]:
+    """The pieces `o` names: text, whether a register gave it, and what tells two apart."""
     try:
         if o.kind == "port":
-            return [(t, o.live, i)
-                    for i, t in _entry(base, "port", o.value, scope, o.access)]
+            got = named_number(base, "port", o.value, f"0x{o.value:02X}", scopes, installed,
+                               o.access)
+            if got is None:
+                return []
+            text = piece(got, got.number)
+            return [(text, o.live, text if got.candidates else got.id)]
         if o.kind == "interrupt":
-            return [*((t, False, i) for i, t in _entry(base, "vector", o.value, scope)),
-                    *_call(base, scope, o)]
-        found = base.at(o.value, scope) if keyspelling.fits(o.value) else None
+            vectors = first_scope(scopes, lambda scope: _vector(base, o.value, scope)) or []
+            made = first_scope(scopes, lambda scope: _call(base, scope, o)) or []
+            return [*((t, False, i) for i, t in vectors), *made]
+        found = first_scope(scopes, lambda scope: base.at(o.value, scope)
+                            if keyspelling.fits(o.value) else None)
         if not found:
             return []
         entry, delta = found
@@ -73,14 +93,11 @@ def _named(base: Index[E], scope: str, o: Operand) -> list[tuple[str, bool, str]
         return []
 
 
-def _entry(base: Index[E], kind: str, value: int, scope: str,
-           access: Access = "") -> list[tuple[str, str]]:
-    """`value`'s entry as (id, text), in each spelling its kind may be held under; the first
-    that answers is the one the base keys it by."""
-    for key in keyspelling.spellings(kind, f"0x{value:X}"):
-        found = (base.get(kind, key, scope, access) if access else None) \
-            or base.get(kind, key, scope)
-        if found:
+def _vector(base: Index[E], value: int, scope: str) -> list[tuple[str, str]]:
+    """`value`'s vector as (id, text), in each spelling it may be held under; the first that
+    answers is the one the base keys it by."""
+    for key in keyspelling.spellings("vector", f"0x{value:X}"):
+        if found := base.get("vector", key, scope):
             return [(found.id, _text(found.name, value))]
     return []
 
@@ -104,4 +121,4 @@ def _call(base: Index[E], scope: str, o: Operand) -> list[tuple[str, bool, str]]
 
 def _text(name: str, number: int | str, delta: int = 0) -> str:
     shown = number if isinstance(number, str) else f"0x{number:02X}"
-    return f"{abbreviation.name_text(Named('symbol', name, '', delta))} ({shown})"
+    return piece(Named("symbol", name, shown, delta), shown)

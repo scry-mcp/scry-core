@@ -537,7 +537,7 @@ class KnowledgeContract:
         `rows check`, and its place against the committed index by the case below. The format
         has no
         `complete_against` or `left_out`, so no list of keys is owed. It keeps no read and
-        write marks and no `device` or `contains` of an entry, so no pair of sources is
+        write marks of a source and no `contains` of an entry, so no pair of sources is
         compared and no relation is resolved. The seal is what serves an entry: the rows lock
         records one reader who did not write the part, and no second check. The declaration
         names the systems, devices and chips a server answers for, and the rows dictionaries

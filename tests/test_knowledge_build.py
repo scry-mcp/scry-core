@@ -72,6 +72,26 @@ def test_the_file_serves_exactly_what_the_json_serves(core_file: Path) -> None:
         assert (found.total, found.examined) == (want.total, want.examined), words
 
 
+def test_the_built_base_keeps_each_entrys_device(tmp_path: Path) -> None:
+    package = a_package(tmp_path, "boards", an_empty_lock())
+    write_rows(package / "knowledge_rows", "ports", "port", "ibm-pc", [
+        a_named("0x220..0x22F", "Sound Blaster Pro", placed=True, device="sblaster")])
+    out = tmp_path / "devices.sqlite"
+    build([package], out)
+    db = sqlite3.connect(out)
+    for table in ("entry", "held"):
+        assert [d for (d,) in db.execute(f"SELECT device FROM {table}")] == ["sblaster"], table
+    db.close()
+    opened = base.Base.open(out, ("boards",), served=False)
+    assert [e.device for e in opened.entries()] == ["sblaster"]
+
+
+def test_a_device_that_is_no_device_name_is_a_fault(tmp_path: Path) -> None:
+    write_rows(tmp_path, "ports", "port", "ibm-pc", [
+        a_named("0x220", "card", placed=True, device="Sound Blaster")])
+    assert any("device" in fault for fault in base.Base((tmp_path,), None).faults())
+
+
 def test_the_built_base_is_asked_from_another_thread(core_file: Path) -> None:
     """A server opens its base on one thread; the SDK runs each tool body on a worker thread."""
     opened = base.Base.open(core_file, ("scry_core",))

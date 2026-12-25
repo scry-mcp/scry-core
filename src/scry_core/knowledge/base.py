@@ -339,7 +339,7 @@ class Base(Index[Served]):
         memory = header.kind == "memory"
         got = Served(0, entry.id, header.scope, header.kind, entry.key, _access(entry, header),
                      entry.name, entry.aliases, dictionary.source_of(entry), h, span.lo, span.hi,
-                     span.lo if memory else None)
+                     span.lo if memory else None, entry.device)
         if lock is not None and lock.standing(dictionary, entry) != sealed.SERVED:
             self._hold(got)
             return

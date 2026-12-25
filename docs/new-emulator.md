@@ -456,9 +456,17 @@ number fields; `scry_core.naming` does the rest.
   a call. `base` is either base a server loads, its dictionaries or its base of rows, and so for
   `notes.note` and `knowledge.calls.resolve`; on a base of rows an address is named by a
   `memory` entry's key only: it does not read an entry's `address` and `length`.
-- **A disassembled line's note**: `notes.note(base, scope, operands, names_on=...)` returns what
+- **A disassembled line's note**: `notes.note(base, scopes, operands, names_on=..., installed=...)` returns what
   the base calls the operands the server parsed (a port, an interrupt, an address), and None when
   the session's `names` switch is off. It goes in a row's `note`, never in a person's `comment`. An operand a register holds is named only for the instruction at
   a stop, and `Note.live` says the line was named that way. An interrupt operand takes the
   stop's `registers` too: a call's variant is named (`video refresh (BL=0x36)`) only when the
   selector's register is among them, else the note names the call.
+- **A number that can be several things**: `scopes` is one scope or several, the machine's own
+  first. `installed` is the set of `device` names the machine has, or None when unknown. An
+  ambiguous port reads `ambiguous: <name> (<covers>) | <name> (<covers>)` in a note.
+- **Its summary and `names` item**: the summary says `(<name>, ambiguous)`. The item adds
+  `candidates`, three at most, and `candidates_total`.
+- **A namer's part**: `naming.named_number(base, kind, value, number, scopes, installed, access)`
+  names a number from the base. Candidates from elsewhere go to `naming.of_candidates`, and
+  `notes.piece(named, number)` writes their note.

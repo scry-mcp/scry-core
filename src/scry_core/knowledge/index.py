@@ -351,6 +351,17 @@ class Index(Generic[E]):
         assert found.a_lo is not None
         return found, address - found.a_lo
 
+    def covering(self, kind: str, value: int, scopes: Iterable[str]) -> list[E]:
+        """Every entry of `kind` whose numbers hold `value` in `scopes`: the narrowest range
+        first, then the order they were loaded."""
+        held = tuple(scopes)
+        if not held or not keys.fits(value):
+            return []
+        marks = ",".join("?" * len(held))
+        return self._many([n for (n,) in self._db.execute(
+            f"SELECT n FROM entry WHERE kind = ? AND scope IN ({marks}) AND lo <= ? AND hi >= ? "
+            "ORDER BY hi - lo, n", (kind, *held, value, value))])
+
     def by_alias(self, word: str) -> list[E]:
         rows = self._db.execute("SELECT n FROM alias WHERE alias = ? ORDER BY n",
                                 (word.casefold(),)).fetchall()
