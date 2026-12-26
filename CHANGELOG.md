@@ -2,6 +2,13 @@
 
 What a server author notices. A client's view of each server is in that server's own changelog.
 
+## Unreleased
+
+- `knowledge_find` no longer answers that the base holds nothing when it does. `scope` alone lists
+  all a chip has; an answer that shows part of a chip names the call for the rest in `note`; and
+  when no entry holds every word of `text`, those holding most of them answer, a word that names a
+  chip is read as its scope, and `note` says both.
+
 ## 0.133.0
 
 - A port the base holds several ways is no longer named by one entry or by none. `notes.note`

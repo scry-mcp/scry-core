@@ -78,7 +78,7 @@ def refused(base: rows_base.Base, code: str, **arguments: Any) -> Invalid:
 
 
 @pytest.mark.parametrize("arguments", [
-    {}, {"limit": 10}, {"scope": "ibm-pc"}, {"id": 4}, {"kind": "port", "key": "zzz"},
+    {}, {"limit": 10}, {"scope": 4}, {"id": 4}, {"kind": "port", "key": "zzz"},
     {"kind": "nothing"}, {"key": ""}, {"text": "***"}, {"kind": "port", "limit": 0},
     {"kind": "port", "limit": 51}, {"kind": "port", "limit": True}, {"kind": "port", "limit": "3"},
     {"kind": "irq", "key": "0x5"}])
@@ -91,7 +91,8 @@ def test_the_judge_refuses_what_no_machine_and_no_base_could_answer(
 
 @pytest.mark.parametrize("arguments", [
     {"id": "ibm-pc:port:0x3C8"}, {"kind": "port"}, {"key": "0x3C8"}, {"text": "timer*"},
-    {"device": "sb"}, {"kind": "port", "key": "0x3c0..0x3cf", "limit": 50},
+    {"device": "sb"}, {"scope": "ibm-pc"},
+    {"kind": "port", "key": "0x3c0..0x3cf", "limit": 50},
     {"key": "0x21/0x4C"}, {"key": "name with spaces"},
     {"kind": "call", "key": "0x21/0x00..0x21/0x4C"}])
 def test_the_judge_lets_a_question_through(arguments: dict[str, Any]) -> None:
@@ -155,6 +156,86 @@ def test_a_number_the_base_does_not_hold_is_an_answer_and_stays_a_number(
     assert [e["key"] for e in got["nearest"]] == ["0x3C5"] and "how" not in got
     assert got["note"] == "the base holds 2 ports and none at 0x3C6: it stays a number"
     assert ask(base, text="zebra")["note"] == "the base holds 6 entries and none says zebra"
+
+
+@pytest.fixture(scope="module")
+def chips(tmp_path_factory: pytest.TempPathFactory) -> rows_base.Base:
+    """A chip with its own entry and two registers, and one whose device entry is filed apart."""
+    root = tmp_path_factory.mktemp("chips")
+
+    def entry(key: str, name: str, says: str) -> dict[str, Any]:
+        on = "read" if key.startswith("0x") else "reset"
+        return {"key": key, "name": name, "regions": [], "closed": [],
+                "rows": [a_row(1, "is", says), a_row(2, on, "Nothing more.")]}
+    write_rows(root, "oki", "device", "okim6295", [
+        entry("okim6295", "OKI MSM6295 ADPCM", "A voice chip.")])
+    write_rows(root, "oki-regs", "register", "okim6295", [
+        entry("0x00", "command", "A start names the voice and its volume."),
+        entry("0x01", "status", "The voice is busy.")])
+    write_rows(root, "far", "device", "chip", [entry("ym2151", "YM2151 OPM", "An FM chip.")])
+    write_rows(root, "opm", "register", "ym2151", [
+        entry("0x1B", "waveform", "It drives a 6295 too.")])
+    got = rows_base.Base((root,), None, pins=PINS)
+    assert got.faults() == [], got.faults()
+    return got
+
+
+def test_a_scope_alone_lists_all_it_holds(chips: rows_base.Base) -> None:
+    got = ask(chips, scope="okim6295")
+    assert [e["key"] for e in got["entries"]] == ["okim6295", "0x00", "0x01"]
+    assert ask(chips, scope="m6295")["entries_total"] == 3
+
+
+@pytest.mark.parametrize("arguments", [
+    {"text": "MSM6295"}, {"id": "okim6295:device:okim6295"},
+    {"kind": "device", "key": "okim6295"}])
+def test_a_chip_s_own_entry_says_how_to_list_the_rest(
+        chips: rows_base.Base, arguments: dict[str, Any]) -> None:
+    got = ask(chips, **arguments)
+    assert got["entries_total"] == 1
+    assert got["note"] == "`scope=okim6295` lists the 3 entries of okim6295"
+    assert knowledge_tool.summary(arguments, got).endswith(f": OKI MSM6295 ADPCM; {got['note']}")
+
+
+def test_a_chip_named_in_the_words_is_pointed_at_when_others_answer(
+        chips: rows_base.Base) -> None:
+    got = ask(chips, text="6295")
+    assert [e["id"] for e in got["entries"]] == ["ym2151:register:0x1B"]
+    assert got["note"] == "`scope=okim6295` lists the 3 entries of okim6295"
+    apart = ask(chips, text="YM2151")
+    assert apart["note"] == "`scope=ym2151` lists the 1 entry of ym2151"
+    assert "note" not in ask(chips, text="voice")
+
+
+def test_one_kind_of_a_chip_says_where_its_other_entries_are(chips: rows_base.Base) -> None:
+    rest = "`scope=okim6295` lists the 3 entries of okim6295"
+    assert ask(chips, scope="okim6295", kind="register")["note"] == rest
+    assert "note" not in ask(chips, scope="okim6295", kind="register", key="0x00")
+    assert "note" not in ask(chips, scope="okim6295")
+
+
+def test_a_word_too_many_answers_the_entries_that_hold_most_and_says_so(
+        chips: rows_base.Base) -> None:
+    got = ask(chips, text="M6295 start voice volume register")
+    assert [e["id"] for e in got["entries"]] == ["okim6295:register:0x00"]
+    assert got["note"].startswith("'m6295' was read as scope okim6295; no entry holds every "
+                                  "word: these hold 3 of 4")
+    fixed = ask(chips, scope="okim6295", text="busy zebra giraffe")
+    assert [e["key"] for e in fixed["entries"]] == ["0x01"]
+    assert ask(chips, text="busy voice zebra")["entries_total"] == 1
+
+
+def test_words_that_mostly_miss_answer_nothing_and_a_chip_lists_what_it_has(
+        chips: rows_base.Base) -> None:
+    assert ask(chips, text="busy zebra giraffe")["entries"] == []
+    assert ask(chips, text="busy zebra")["entries"] == []
+    assert "was read as" not in ask(chips, text="chip zebra giraffe")["note"]
+    got = ask(chips, text="M6295 zebra")
+    assert got["entries_total"] == 0 and "none says" in got["note"]
+    assert [e["key"] for e in got["nearest"]] == ["okim6295", "0x00", "0x01"]
+    typed = ask(chips, text="zebra", scope="okim6295", kind="register")
+    assert [e["key"] for e in typed["nearest"]] == ["0x00", "0x01"]
+    assert typed["note"] == "the base holds 2 registers for okim6295 and none says zebra"
 
 
 def test_an_id_the_base_does_not_hold_names_the_nearest(base: rows_base.Base) -> None:
@@ -618,3 +699,45 @@ def test_two_held_back_entries_are_counted_together(tmp_path: Path) -> None:
     got = ask(base_, kind="command", key="0x20..0xE7")
     assert (got["served"], got["held_back"]) == (1, 2)
     assert got["note"] == ("2 more entries exist and are not confirmed, so not served")
+
+
+@pytest.mark.parametrize("words", ["M6295", "okim6295"])
+def test_a_chip_as_the_only_word_lists_what_it_has(chips: rows_base.Base, words: str) -> None:
+    got = ask(chips, text=words)
+    assert [e["key"] for e in got["entries"]] == ["okim6295", "0x00", "0x01"]
+    assert got["examined"] == 3
+
+
+@pytest.mark.parametrize("words, found", [("YM2151 OPM zebra", "chip:device:ym2151"),
+                                          ("6295 drives zebra", "ym2151:register:0x1B")])
+def test_a_chip_in_the_words_hides_no_entry_outside_it(
+        chips: rows_base.Base, words: str, found: str) -> None:
+    assert [e["id"] for e in ask(chips, text=words)["entries"]] == [found]
+
+
+def test_the_entries_examined_are_those_of_the_chip_that_answered(
+        chips: rows_base.Base) -> None:
+    assert ask(chips, text="M6295 start voice volume register")["examined"] == 3
+
+
+def test_a_repeated_word_counts_once(chips: rows_base.Base) -> None:
+    assert ask(chips, text="voice voice zebra")["entries"] == []
+
+
+def test_words_that_miss_at_a_key_the_base_holds_do_not_deny_the_key(
+        chips: rows_base.Base) -> None:
+    note = ask(chips, scope="okim6295", kind="register", key="0x00", text="zebra")["note"]
+    assert "none at 0x00" not in note and "none says zebra" in note
+
+
+def test_a_scope_alone_says_what_it_holds_back(tmp_path: Path) -> None:
+    write_rows(tmp_path, "pic", "command", "pic8259", [
+        {"key": "0x20", "name": "eoi", "regions": [], "closed": [], "rows": None}])
+    got = ask(rows_base.Base((tmp_path,), sealed.Lock({}), pins=PINS), scope="pic8259")
+    assert got["unconfirmed"] and "not confirmed" in got["note"]
+
+
+def test_a_word_with_a_digit_that_names_no_chip_is_an_ordinary_word(
+        chips: rows_base.Base) -> None:
+    got = ask(chips, text="8259 busy voice")
+    assert "was read as" not in got["note"] and got["entries_total"] == 1

@@ -19,7 +19,7 @@ from scry_core import vocabulary as vocab
 from scry_core.knowledge import KINDS, KeyFault
 from scry_core.knowledge import keys as keyspelling
 from scry_core.knowledge.index import Found
-from scry_core.knowledge.text import terms
+from scry_core.knowledge.text import Term, terms
 from scry_core.reply_contract import Invalid, When
 from scry_core.reply_schema import ReplyEnvelope
 
@@ -100,9 +100,9 @@ def judge(id: Any = "", kind: Any = "", key: Any = "", text: Any = "", device: A
                         ("device", device), ("scope", scope)):
         if not isinstance(value, str):
             raise Invalid("bad_argument", f"{name}={value!r} is text")
-    if not any((id, kind, key, text, device)):
-        raise Invalid("bad_argument", "give at least one of `id`, `kind`, `key`, `text` and "
-                      "`device`: what to look up")
+    if not any((id, kind, key, text, device, scope)):
+        raise Invalid("bad_argument", "give at least one of `id`, `kind`, `key`, `text`, "
+                      "`device` and `scope`: what to look up")
     if kind and kind not in KINDS:
         raise Invalid("bad_argument", f"kind={kind!r} is one of {', '.join(KINDS)}, or empty "
                       "for every kind")
@@ -124,15 +124,19 @@ def _nearest_ids(base: Answers, wanted: str) -> list[str]:
     return difflib.get_close_matches(wanted, ids, n=5, cutoff=0.0)
 
 
+def _near_scopes(held: Sequence[str], word: str) -> list[str]:
+    plain = re.sub(r"[^a-z0-9]", "", word.lower())
+    return [h for h in held if plain and re.fullmatch(
+        rf"([a-z]{{1,4}})?{re.escape(plain)}", re.sub(r"[^a-z0-9]", "", h.lower()))]
+
+
 def _read_scope(base: Answers, scope: str) -> tuple[str, str]:
     """`scope` as the base holds it and, when a near miss was read as one (`6809` for `m6809`,
     `M-6809`: the same letters and digits, or a few letters before them), what was read."""
     held = sorted({*base.scopes(), *base.held_scopes()})
     if not scope or scope in held:
         return scope, ""
-    plain = re.sub(r"[^a-z0-9]", "", scope.lower())
-    near = [h for h in held if plain and re.fullmatch(
-        rf"([a-z]{{1,4}})?{re.escape(plain)}", re.sub(r"[^a-z0-9]", "", h.lower()))]
+    near = _near_scopes(held, scope)
     if len(near) != 1:
         raise Invalid("bad_argument", f"scope={scope!r} is not one this server holds: "
                       f"{', '.join(held) or 'none'}")
@@ -216,8 +220,71 @@ def _find(base: Answers, live: Live, id: str, kind: str, key: str, text: str, de
         found = base.search(kind, key, text, device, scopes, limit) if not tag else Found[Any]()
     except KeyFault as bad:
         raise Invalid("bad_argument", f"key={key!r} is no key: {bad}") from bad
+    if text and not tag and not found.total:
+        found, scopes, said = _some_words(base, found, kind, key, text, device, scopes,
+                                          bool(scope), limit)
+        read = "; ".join(filter(None, (read, said)))
     return _answer(base, found, live_rows, kind, tag if tag and not device else key, text, device,
                    scopes, limit, read, bool(tag))
+
+
+def _chip_named(base: Answers, asked: Sequence[Term]) -> tuple[str, str]:
+    """The one scope a word of the question names and that word (`M6295` for `okim6295`). A word
+    with no digit is left alone: `chip` and `keys` are scopes too."""
+    held = base.scopes()
+    for one in asked:
+        if len(one.word) > 2 and re.search(r"\d", one.word):
+            near = [one.word] if one.word in held else _near_scopes(held, one.word)
+            if len(near) == 1:
+                return near[0], one.word
+    return "", ""
+
+
+def _most_words(base: Answers, asked: Sequence[Term], kind: str, key: str, device: str,
+                scopes: Sequence[str]) -> tuple[list[Any], int]:
+    """The entries that hold the most of `asked`, and how many of them that is."""
+    held: dict[str, int] = {}
+    entries: dict[str, Any] = {}
+    for one in asked:
+        for e in base.search(kind, key, one.word + "*" * one.prefix, device, scopes,
+                             len(base)).entries:
+            held[e.id] = held.get(e.id, 0) + 1
+            entries[e.id] = e
+    most = max(held.values(), default=0)
+    return [entries[i] for i, n in held.items() if n == most], most
+
+
+def _short_of(most: int, asked: int) -> str:
+    return (f"no entry holds every word: these hold {most} of {asked}" if most < asked else "")
+
+
+def _some_words(base: Answers, none: Found[Any], kind: str, key: str, text: str, device: str,
+                scopes: Sequence[str], fixed: bool, limit: int
+                ) -> tuple[Found[Any], tuple[str, ...], str]:
+    """The answer when no entry holds every word. A word that names a chip is read as its scope,
+    and the chip's entries that hold most of the others answer. Failing that, the entries of the
+    question's own scopes that hold more than half of the words (any, in a scope it named)."""
+    asked = list(dict.fromkeys(terms(text)))
+    chip, word = ("", "") if fixed else _chip_named(base, asked)
+    read = f"{word!r} was read as scope {chip}" if chip else ""
+    if chip:
+        rest = [t for t in asked if t.word != word]
+        all_of_it = base.search(kind, key, "", device, (chip,), limit)
+        if not rest:
+            return all_of_it, (chip,), read
+        best, most = _most_words(base, rest, kind, key, device, (chip,))
+        if best:
+            said = "; ".join(filter(None, (read, _short_of(most, len(rest)))))
+            return Found(best[:limit], len(best), all_of_it.examined), (chip,), said
+    best, most = _most_words(base, asked, kind, key, device, scopes)
+    if best and (fixed or 2 * most > len(asked)):
+        return (Found(best[:limit], len(best), none.examined), tuple(scopes),
+                _short_of(most, len(asked)))
+    if not (chip or fixed):
+        return none, tuple(scopes), ""
+    where = (chip,) if chip else tuple(scopes)
+    all_of_it = base.search(kind, scopes=where, limit=limit)
+    return Found(examined=all_of_it.total, nearest=all_of_it.entries), where, read
 
 
 def _by_id(base: Answers, id: str) -> dict[str, Any]:
@@ -234,8 +301,10 @@ def _by_id(base: Answers, id: str) -> dict[str, Any]:
         raise Invalid("unknown_ref", f"id {id!r} names no entry; the nearest are "
                       f"{', '.join(near)}",
                       nearest=[one.short() for one in map(base.by_id, near) if one is not None])
+    more = _more_of(base, Found([got], 1), "", ())
     return {"query": {"id": id}, "scope": [got.scope], "entries_total": 1,
-            "entries": [dict(base.whole(got))], "truncated": False, "examined": len(base)}
+            "entries": [dict(base.whole(got))], "truncated": False, "examined": len(base),
+            **({"note": more} if more else {})}
 
 
 def _answer(base: Answers, found: Found[Any], live_rows: list[dict[str, Any]], kind: str, key: str,
@@ -259,8 +328,7 @@ def _answer(base: Answers, found: Found[Any], live_rows: list[dict[str, Any]], k
     out["examined"] = found.examined
     if total > 1:
         out["how"] = HOW
-    hidden = [] if tagged or words or not (key or device or (kind and not total)
-                                           ) else base.unconfirmed(
+    hidden = [] if tagged or words or not (key or device or not total) else base.unconfirmed(
         kind=kind, key=key, device=device, scopes=scopes)
     if not total:
         out["nearest"] = [e.short() for e in found.nearest]
@@ -271,9 +339,28 @@ def _answer(base: Answers, found: Found[Any], live_rows: list[dict[str, Any]], k
         out["note"] = _unconfirmed_note(hidden, total)
     if hidden:
         out["unconfirmed"] = hidden[:UNCONFIRMED_SHOWN]
+    if found.entries and (more := _more_of(base, found, words, scopes,
+                                            bool(kind) and not key)):
+        out["note"] = f"{out['note']}; {more}" if "note" in out else more
     if read:
         out["note"] = f"{read}; {out['note']}" if "note" in out else read
     return out
+
+
+def _more_of(base: Answers, found: Found[Any], words: str, scopes: Sequence[str],
+             of_kind: bool = False) -> str:
+    """Where the rest is, when an answer shows part of what the base holds of a chip: the one its
+    `words` name, the one whose own entry is the whole answer, or the one asked for one kind."""
+    only = found.entries[0] if found.total == 1 and found.entries else None
+    chip = only.key if only is not None and only.kind == "device" else ""
+    if not chip and list(scopes) != [named := _chip_named(base, terms(words))[0]]:
+        chip = named
+    if of_kind and len(scopes) == 1 and scopes[0] in base.device_keys():
+        chip = scopes[0]
+    held = base.search(scopes=(chip,), limit=1).total if chip else 0
+    if held <= sum(e.scope == chip for e in found.entries):
+        return ""
+    return f"`scope={chip}` lists the {prose.counted(held, 'entry', 'entries')} of {chip}"
 
 
 def _unconfirmed_note(hidden: Sequence[str], total: int) -> str:
@@ -293,6 +380,8 @@ def _stays_a_number(base: Answers, found: Found[Any], kind: str, key: str, words
         found.examined, "entry", "entries")
     held = f"the base holds {noun}"
     where = f" for {', '.join(scopes)}" if scopes else ""
+    if key and words:
+        return f"{held}{where} and none says {words} at {key}"
     if key:
         return f"{held}{where} and none at {key}: it stays a number"
     return f"{held}{where} and none says {words or 'that'}"
@@ -324,9 +413,10 @@ def knowledge_find(id: str = "", kind: Annotated[str, vocab.enum(("", *KINDS))] 
     except for a tag, inputs or memory.
 
     `id`: an entry's id. `kind`: `vector`, `call`, `error`, `port`, `irq`, `memory`, `input`,
-    `device`, `register` or `command`; empty searches all. `key`: the number as a reply prints it,
-    or a range. `text`: words in names, aliases, rows; `*` ends a prefix. `device`: all of
-    that device. `scope`: the system, cpu or device; empty, the live session's. `limit` 1..50.
+    `device`, `register` or `command`; empty, all. `key`: the number as printed, or a range.
+    `text`: words in names, aliases, rows (all, else most); `*` ends a prefix. `device`: all of
+    it. `scope`: the system, cpu or device, alone for all it has; empty, the live session's.
+    `limit` 1..50.
 
     Examples: `key=0x3C8`; `kind=vector key=0xFFF8 scope=<scope>`; `kind=call key=0x21/0x4C`,
     a variant `kind=call key=0x10/0x12/BL=0x36`;
@@ -339,7 +429,7 @@ def knowledge_find(id: str = "", kind: Annotated[str, vocab.enum(("", *KINDS))] 
     session (`no_session`).
 
     Reply: `query`, `scope`, `entries_total`, `entries`, `truncated`, `examined`, `served`,
-    `held_back`; nothing matched: no entry, `nearest` and a `note`: it stays a number.
+    `held_back`; nothing matched: no entry, `nearest` and a `note`.
     `unconfirmed` lists ids held back. `kinds` on `no_channel`."""
     raise NotImplementedError("a server registers `register`'s bound body, not this signature")
 
@@ -383,7 +473,8 @@ def summary(args: dict[str, Any], reply: dict[str, Any]) -> str:
                 else f"{asked}: no entry; {reply.get('note', 'it stays a number')}")
     entries = reply["entries"]
     if total == 1:
-        return f"{asked}: {entries[0]['name']}"
+        note = f"; {reply['note']}" if reply.get("note") else ""
+        return f"{asked}: {entries[0]['name']}{note}"
     return (f"{asked}: {prose.counted(total, 'entry', 'entries')}, the first {len(entries)} "
             f"listed" if reply["truncated"] else
             f"{asked}: {prose.counted(total, 'entry', 'entries')}")
