@@ -2,7 +2,7 @@
 
 What a server author notices. A client's view of each server is in that server's own changelog.
 
-## Unreleased
+## 0.134.0
 
 - `knowledge_find` no longer answers that the base holds nothing when it does. `scope` alone lists
   all a chip has; an answer that shows part of a chip names the call for the rest in `note`; and
