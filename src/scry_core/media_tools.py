@@ -66,16 +66,27 @@ def _image(a: str, b: str, crop: list[int] | None = None, shift: list[int] | Non
                for name, (path, _, digest) in read.items()}}
 
 
-def _judge_series(a: object, b: object, crop: object) -> None:
+def _judge_series(a: object, b: object, crop: object, limit: object) -> None:
     judges.absolute("a", a)
     judges.absolute("b", b)
     _optional_rect("crop", crop)
+    if not judges.whole(limit, 1, series.LIMIT_MAX):
+        raise Invalid("bad_argument", f"limit={limit!r} is how many runs each list shows, "
+                      f"1..{series.LIMIT_MAX}")
 
 
-def _series(a: str, b: str, crop: list[int] | None = None) -> dict[str, Any]:
-    _judge_series(a, b, crop)
+def _series(a: str, b: str, crop: list[int] | None = None,
+            limit: int = series.LIMIT_DEFAULT) -> dict[str, Any]:
+    _judge_series(a, b, crop, limit)
     one, two = series.read_manifest("a", a), series.read_manifest("b", b)
-    return {**series.compare(one, two, crop), "a": str(one.path), "b": str(two.path)}
+    got = series.compare(one, two, crop)
+    lists = ("only_in_a", "only_in_b")
+    cut = [name for name in lists if len(got[name]) > limit]
+    return {**got, **{f"{name}_total": len(got[name]) for name in lists},
+            **{name: got[name][:limit] for name in lists},
+            "a": str(one.path), "b": str(two.path),
+            **narrowing.omission(cut, f"each list shows its first {limit} runs and its whole "
+                                 "count is beside it: raise `limit` for more")}
 
 
 def _judge_region(manifest: object, crop: object, measure: object, ref: object,
@@ -251,8 +262,8 @@ def image_compare(method: Annotated[str, vocab.enum(tuple(IMAGE_METHODS))], a: s
     0..255. Reply: `differing_pixels`, `bbox`, `max_delta`, `width`, `height`.
 
     `series`: `scry-series/1` manifests `a`, `b`. Reply: `pairs`, `identical`, `differing`,
-    `first_differing`, `only_in_a`, `only_in_b`; `control_silent` names the `series` when a
-    series that cannot differ stopped it.
+    `first_differing`, `only_in_a`, `only_in_b`, `only_in_a_total`, `only_in_b_total`;
+    `control_silent` names the `series` when a series that cannot differ stopped it.
 
     `region`: `crop` of `manifest` by `measure`: `signature`, `changed_pixels`, or `match`
     against `ref` at `threshold` (0.98). Reply: `start`, `transitions`, `gaps`,

@@ -303,3 +303,19 @@ def test_the_appended_tail_carries_no_indentation_of_its_own() -> None:
     for name in ("image_compare", "audio_compare"):
         doc = media_tools.TOOLS[name].body.__doc__ or ""
         assert not [line for line in doc.split("\n") if line.startswith(" ")], name
+
+
+def test_series_takes_limit_and_keeps_the_whole_count_beside_each_list(tmp_path: Path) -> None:
+    lit = {n: {(0, 0)} if n % 2 else {(3, 2)} for n in range(6)}
+    one = _series(tmp_path / "one", lit)
+    two = _series(tmp_path / "two", {n: lit[n] for n in (1, 3, 4)})
+    other = media_tools.image_compare("series", two, one, limit=2)
+    assert other["only_in_b"] == [[0, 0], [2, 2]] and other["only_in_b_total"] == 3
+    cut = media_tools.image_compare("series", one, two, limit=2)
+    assert cut["only_in_a"] == [[0, 0], [2, 2]] and cut["only_in_a_total"] == 3
+    assert cut["only_in_b"] == [] and cut["only_in_b_total"] == 0
+    assert cut["omitted"] == ["only_in_a"] and "limit" in cut["how"]
+    whole = media_tools.image_compare("series", one, two)
+    assert len(whole["only_in_a"]) == 3 and "omitted" not in whole
+    with pytest.raises(Invalid, match="limit"):
+        media_tools.image_compare("series", one, two, limit=0)
