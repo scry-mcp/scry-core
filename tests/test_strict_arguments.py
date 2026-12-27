@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from scry_core import strict_arguments as sa
 
@@ -68,3 +68,54 @@ def test_a_failure_inside_the_body_is_not_the_schemas() -> None:
         _call(_server(strict=True), {}, tool="broken")
     assert sa.refused_by_schema(exc.value) is None
     assert sa.refused_by_schema(ToolError("plain")) is None
+
+
+@pytest.mark.parametrize(("args", "said"), [
+    ({"n": 1, "name": ["a"]}, "`count` takes `n`, `names`; for `name`, did you mean `names`?"),
+    ({"n": 1, "zzz": 5}, "`count` takes `n`, `names`"),
+    ({"n": "16"}, "`count` takes `n`, `names`"),
+])
+def test_a_refusal_names_the_arguments_the_tool_takes_and_the_closest(
+        args: dict[str, Any], said: str) -> None:
+    server = _server(strict=True)
+    with pytest.raises(ToolError) as exc:
+        _call(server, args)
+    cause = sa.refused_by_schema(exc.value)
+    assert cause is not None
+    refusal = sa.schema_refusal(cause, sa.takes(server, "count"))
+    assert refusal.endswith(f". {said}"), refusal
+
+
+def test_a_method_s_refusal_suggests_the_closest_argument() -> None:
+    assert sa.method_refusal("series", ["limt"], ["a", "b", "limit"]) == (
+        "method `series` does not take `limt`; it takes `a`, `b`, `limit`; for `limt`, did you "
+        "mean `limit`?")
+
+
+class _Inner(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pointer: bool = False
+
+
+def test_a_refusal_suggests_nothing_for_a_key_inside_an_argument_and_says_a_tool_takes_none(
+) -> None:
+    server = MCPServer("t")
+
+    @server.tool()
+    def start(overlay: _Inner | None = None) -> int:
+        return 0
+
+    @server.tool()
+    def stop() -> int:
+        return 0
+
+    sa.strict_arguments(server)
+    said = {}
+    for tool, args in (("start", {"overlay": {"pointr": False}}), ("stop", {"x": 1})):
+        with pytest.raises(ToolError) as exc:
+            _call(server, args, tool)
+        cause = sa.refused_by_schema(exc.value)
+        assert cause is not None
+        said[tool] = sa.schema_refusal(cause, sa.takes(server, tool))
+    assert said["start"].endswith(". `start` takes `overlay`"), said
+    assert said["stop"].endswith(". `stop` takes no arguments"), said
