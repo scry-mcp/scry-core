@@ -2,6 +2,14 @@
 
 What a server author notices. A client's view of each server is in that server's own changelog.
 
+## 0.135.0
+
+- A refused argument says what the tool takes: `strict_arguments.takes(server, name)` passed to
+  `schema_refusal` adds the list and, for an unknown name close to one, `did you mean`. A
+  method's refusal suggests the closest name too.
+- `image_compare(method="series")` takes `limit`: it cuts `only_in_a` and `only_in_b`, and
+  `only_in_a_total` and `only_in_b_total` give the whole counts.
+
 ## 0.134.0
 
 - `knowledge_find` no longer answers that the base holds nothing when it does. `scope` alone lists
