@@ -33,8 +33,8 @@ uv run pytest -q
 
 Pending work lives on the GitHub Projects board of `scry-mcp/scry-core`, which a session asks
 through the `opt-board` agent or the `board` MCP and never by listing cards from memory. The
-live plan and its coordination are in `.claude/plans/`, which is not tracked, and
-`PENDIENTE.md` there is the one list of what is pending.
+live plan and its coordination are in `.claude/plans/`, which is not tracked. The board is the
+one list of what is pending.
 
 ## Rules
 
